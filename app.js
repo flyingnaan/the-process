@@ -500,7 +500,10 @@
     const d = Store.day(next.dayId);
     const all = Store.sessionsForDay(d.id);
     const hasEntry = (s) => s.reflection || s.analysis || s.coach;
-    let prev = all.slice(0, all.indexOf(next)).reverse().find(hasEntry);
+    const idx = all.indexOf(next);
+    // Ready only once the session right before it is done (analysed or coached); never skips ahead
+    if (idx > 0 && !(all[idx - 1].analysis || all[idx - 1].coach)) return '';
+    let prev = idx > 0 ? all[idx - 1] : null;
     let prevDay = null;
     if (!prev) {
       // Only carry over from the previous day of the same event; a new event starts fresh
@@ -979,8 +982,9 @@
         // Progress on the save button: how much of the reflection is done
         const saveBtn = root.querySelector('#save');
         const progress = () => {
-          const total = points.length + followUp.items.length;
-          const done = points.filter((p) => state.ratings[p.id] != null).length + followUp.items.filter((it) => it.level).length;
+          const items = followUp?.items || [];
+          const total = points.length + items.length;
+          const done = points.filter((p) => state.ratings[p.id] != null).length + items.filter((it) => it.level).length;
           saveBtn.innerHTML = done >= total ? 'Save reflection <span class="save-tick">✓</span>' : `Save reflection <span class="save-count">${done}/${total}</span>`;
         };
         root.addEventListener('click', () => setTimeout(progress, 0));
