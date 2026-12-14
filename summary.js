@@ -75,7 +75,7 @@
   const SKILL = {
     braking: /\bbrak\w*/i,
     throttle: /\bthrottle|accelerat\w*|power\b/i,
-    entry: /\bentry|turn-?in\b/i,
+    entry: /\bentr(?:y|ies)\b|turn-?in\b/i,
     exit: /\bexits?\b/i,
     'the line': /\blines?\b|\bapex\w*/i,
     defending: /\bdefend\w*|\bcover\w*/i,
@@ -85,11 +85,96 @@
   };
 
   /** "T3" stays, "hairpin" becomes "the hairpin". */
+  /** An avoid-phrased goal. "Do X, not Y" is a positive goal with a contrast, so it does not count. */
+  /**
+   * What kind of point a plan or feedback line is:
+   * technical (driving inputs: braking, steering, lines), management (running the session:
+   * traffic, lap timing, tyres, track position, racecraft) or mental (focus, breathing, routines).
+   */
+  const KIND_RX = {
+    mental: /\b(breath\w*|relax\w*|calm|focus\w*|routine|reset|confiden\w*|trust|mind\w*|nerv\w*|tense|tension|loose hands|enjoy|self-talk|visuali[sz]\w*|frustrat\w*|patien\w*|results?|outcome|think\w*|angry|anger|emotion\w*|pressure|mistakes?|the others|teammate\w*)\b/i,
+    mgmt: /\b(traffic|gaps?|space|clean air|track position\w*|position\w*|out-?laps?|in-?laps?|push laps?|lap timing|time (the|your|my) laps?|tyres?|warm\w*|sessions?|run plan|pits?|fuel|tow|slipstream|overtak\w*|pass\w*|moves?|defen\w*|race ?craft|strategy|starts?|restarts?|grid|flags?|stints?|manag\w*|programme)\b/i,
+  };
+  function guessKind(text) {
+    const t = String(text || '');
+    if (KIND_RX.mental.test(t)) return 'mental';
+    if (KIND_RX.mgmt.test(t)) return 'mgmt';
+    return 'tech';
+  }
+  /** The stored kind of item i in a list, or a guess. */
+  function kindAt(list, kinds, i) {
+    return (kinds && kinds[i]) || guessKind(list[i]);
+  }
+
+  function isAvoid(t) {
+    // Place names like "Bus Stop" aren't avoid words
+    return RX.avoid.test(String(t).replace(/\b[A-Z]\w*\s+Stop\b/g, '').replace(/,?\s*(and\s+)?not\s+(the|on|about|just)\b.*$/i, ""));
+  }
+
   function placeName(k) {
-    return /^T\d/.test(k) || /^the /.test(k) ? k : 'the ' + k;
+    return /^T\d/.test(k) || /^the /.test(k) || /^[A-Z]/.test(k) ? k : 'the ' + k;
   }
   const isPlace = (k) => /^T\d/.test(k) || /^(hairpin|chicane|restart|start|kerb|straight|final sector|sector \d)$/.test(k);
-  const themeName = (k) => (isPlace(k) ? placeName(k) : k);
+  const SKILL_NAME = { braking: 'braking', throttle: 'throttle application', entry: 'corner entry', exit: 'corner exits', 'the line': 'the line', defending: 'defending', overtaking: 'overtaking', vision: 'where they look', 'tyre management': 'tyre management' };
+  const themeName = (k) => (isPlace(k) ? placeName(k) : SKILL_NAME[k] || k);
+
+  /**
+   * The most repeated coach theme across units (sessions or days), named as specifically
+   * as possible: "throttle application at the hairpin" beats "throttle".
+   * units: an array of arrays of note strings. Returns { name, idx } or null.
+   */
+  function repeatedTheme(units, min = 2) {
+    const combo = new Map(), bare = new Map(), withPlace = new Map();
+    units.forEach((items, i) => {
+      const seenC = new Set(), seenB = new Set();
+      items.filter(Boolean).forEach((t) => {
+        const { places, skills } = themesIn(t);
+        skills.forEach((k) => {
+          seenB.add(k);
+          places.forEach((p) => {
+            seenC.add(`${SKILL_NAME[k] || k} at ${placeName(p)}`);
+            withPlace.set(k, [...(withPlace.get(k) || []), placeName(p)]);
+          });
+        });
+        places.forEach((p) => seenB.add(p));
+      });
+      seenC.forEach((k) => combo.set(k, [...(combo.get(k) || []), i]));
+      seenB.forEach((k) => bare.set(k, [...(bare.get(k) || []), i]));
+    });
+    const best = (m) => [...m.entries()].filter(([, v]) => v.length >= min).sort((a, b) => b[1].length - a[1].length)[0];
+    const c = best(combo);
+    if (c) return { name: c[0], idx: c[1] };
+    const b = best(bare);
+    if (!b) return null;
+    if (isPlace(b[0])) return { name: placeName(b[0]), idx: b[1] };
+    const pl = withPlace.get(b[0]) || [];
+    const top = pl.sort((x, y) => pl.filter((v) => v === y).length - pl.filter((v) => v === x).length)[0];
+    return { name: themeName(b[0]) + (top ? ` (mostly at ${top})` : ''), idx: b[1] };
+  }
+
+  /** Coach praise like "Best session of the day" says nothing specific: skip to the next sentence. */
+  const GENERIC = /^\s*(the\s+)?(best|great|good|excellent|strong|solid|nice|decent|brilliant|awesome)\s+(session|run|race|day|one|effort|job|stint|drive|work)\b|^\s*(well done|good job|great job|nice one|great|good|excellent|fine|okay|ok|steady|consistent|consistent laps|finished|finished the session|completed the programme)\s*[.!]?\s*$/i;
+  const PRAISE = /\b(best|great|good|excellent|strong|solid|nice|decent|brilliant|awesome|fantastic|superb|massive|big)\b/i;
+  const CONCRETE = /\b(consisten\w*|long run|racecraft|recover\w*|reset|manag\w*|pace|tyres?|traffic|overtak\w*|defend\w*|feel|smooth\w*|calm|commit\w*|focus\w*|patien\w*|routine|plan)\b/i;
+  /** True when a sentence is praise with nothing specific in it ("Great first session", "Excellent Friday"). */
+  function isGeneric(p) {
+    if (GENERIC.test(p)) return true;
+    if (!PRAISE.test(p)) return false;
+    const th = themesIn(p);
+    return !th.places.length && !th.skills.length && !CONCRETE.test(p) && !RX.process.test(p) && p.split(/\s+/).length <= 6;
+  }
+  function specific(t) {
+    const parts = String(t || '').split(/(?<=[.!?])\s+|\n/).map((x) => x.trim().replace(/[.!\s]+$/, '')).filter(Boolean);
+    return parts.find((p) => !isGeneric(p)) || null;
+  }
+
+  /** "in mixed conditions" etc. Only ever about the track, never about how it went. */
+  function conditionsPhrase(conds) {
+    const u = [...new Set(conds.filter(Boolean))];
+    if (!u.length || (u.length === 1 && u[0] === 'Dry')) return '';
+    if (u.length === 1) return u[0] === 'Wet' ? ' in the wet' : ' in mixed track conditions';
+    return ' in changing track conditions';
+  }
 
   function themesIn(text) {
     const places = new Set();
@@ -98,8 +183,95 @@
     while ((m = CORNER.exec(text))) places.add('T' + m[1]);
     FEATURE.lastIndex = 0;
     while ((m = FEATURE.exec(text))) places.add(m[1].toLowerCase().replace(/s$/, ''));
+    // Named corners: "into the Bus Stop", "at La Source", "through Eau Rouge"
+    const NAMED = /\b(?:into|at|through|out of|exit of|in)\s+(the\s+)?((?:[A-Z][\w'-]+)(?:\s+[A-Z][\w'-]+){0,2})/g;
+    while ((m = NAMED.exec(text))) {
+      if (/^(Turn|T\d|Heat|Q\d|R\d|Practice|Qualifying|Race|Final|Pre-final)\b/.test(m[2])) continue;
+      places.delete('chicane');
+      places.add((m[1] ? 'the ' : '') + m[2]);
+    }
     const skills = Object.keys(SKILL).filter((k) => SKILL[k].test(text));
     return { places: [...places], skills };
+  }
+
+  /* ---------- Feedback mix: technical / management / mental ---------- */
+
+  /** Count the kinds across the driver's action plans and the coach's feedback. */
+  function kindMix(sessions) {
+    const z = () => ({ tech: 0, mgmt: 0, mental: 0, n: 0 });
+    const out = { driver: z(), coach: z(), all: z() };
+    sessions.forEach((s) => {
+      const a = s.analysis || {}, c = s.coach || {};
+      (a.actions || []).forEach((t, i) => { if (!t) return; const k = kindAt(a.actions, a.actionKinds, i); out.driver[k]++; out.driver.n++; out.all[k]++; out.all.n++; });
+      (c.feedback || []).forEach((t, i) => { if (!t) return; const k = kindAt(c.feedback, c.feedbackKinds, i); out.coach[k]++; out.coach.n++; out.all[k]++; out.all.n++; });
+    });
+    return out;
+  }
+
+  /**
+   * One sentence on the mix, only when it says something. A spread says nothing.
+   * mentalFlag: the top mental Watch title, if any (for "all technical, but ...").
+   */
+  function kindMixSentence(mix, mentalFlag) {
+    const { all, driver, coach } = mix;
+    if (all.n < 4) return '';
+    const of = (k) => `${all[k]} of ${all.n}`;
+    const top = (m) => (m.n >= 3 ? ['tech', 'mgmt', 'mental'].find((k) => m[k] / m.n >= 0.6) : null);
+    const NAME = { tech: 'technical', mgmt: 'about managing the session', mental: 'mental' };
+    const dTop = top(driver), cTop = top(coach);
+    if (dTop && cTop && dTop !== cTop)
+      return `The driver's plans were mostly ${NAME[dTop]}, while the coach's feedback was mostly ${NAME[cTop]}: worth checking they're working on the same thing.`;
+    if (all.mental / all.n >= 0.6) return `Most of the plan was mental (${of('mental')} points), so the driving itself got little direct attention.`;
+    if (all.mgmt / all.n >= 0.5) return `Half or more of the plan was about managing the session (${of('mgmt')} points: traffic, timing, tyres, track position) rather than the driving.`;
+    if (all.tech === all.n && mentalFlag) return `Every point in the plan was technical, though the mental read flags ${lc(mentalFlag)}: nothing in the plan addressed it.`;
+    if (all.tech === all.n && all.n >= 6) return `Every point in the plan was technical (${all.n}), with nothing on session management or the mental side.`;
+    return '';
+  }
+
+  /* ---------- Track memory: corners are numbered the same at every visit (T5 is always T5) ---------- */
+
+  /** Corner issues (by T-number) in a set of days: "braking in T1" → sessions it came up in. */
+  function cornerIssues(days) {
+    const out = new Map();
+    days.forEach((d) => Store.sessionsForDay(d.id).forEach((s) => {
+      const a = s.analysis || {}, c = s.coach || {};
+      const lines = [s.reflection?.notMaximised, a.improve, c.didPoorly]
+        .concat((a.actions || []).filter((t, i) => t && kindAt(a.actions, a.actionKinds, i) === 'tech'))
+        .concat((c.feedback || []).filter((t, i) => t && kindAt(c.feedback, c.feedbackKinds, i) === 'tech'))
+        .filter(Boolean);
+      const keys = new Map();
+      lines.forEach((t) => String(t).split(/(?<=[.!?;])\s+/).forEach((sent) => {
+        const { places, skills } = themesIn(sent);
+        places.filter((p) => /^T\d/.test(p)).forEach((p) => { if (!keys.has(p)) keys.set(p, new Set()); skills.forEach((k) => keys.get(p).add(k)); });
+      }));
+      keys.forEach((sk, p) => { const o = out.get(p) || { n: 0, skills: new Set() }; o.n++; sk.forEach((k) => o.skills.add(k)); out.set(p, o); });
+    }));
+    return out;
+  }
+
+  /** The last visit to this track before this day (another event or standalone day). */
+  function trackMemory(dayId) {
+    const day = Store.day(dayId);
+    if (!day?.track) return null;
+    const norm = (t) => String(t || '').trim().toLowerCase();
+    const earlier = Store.days().filter((d) => d.id !== day.id && norm(d.track) === norm(day.track) && d.date < day.date && (!day.eventId || d.eventId !== day.eventId));
+    if (!earlier.length) return null;
+    const lastVisit = earlier[0].eventId ? earlier.filter((d) => d.eventId === earlier[0].eventId) : [earlier[0]];
+    const before = cornerIssues(lastVisit);
+    if (!before.size) return null;
+    const thisVisit = day.eventId ? Store.daysForEvent(day.eventId).filter((d) => d.date <= day.date) : [day];
+    const now = cornerIssues(thisVisit);
+    const ev = lastVisit[0].eventId ? Store.event(lastVisit[0].eventId) : null;
+    const sorted = (m) => [...m.entries()].map(([k, o]) => [k, o.n, o.skills]).sort((a, b) => b[1] - a[1]);
+    const nameOf = (k, sk) => (sk.size ? `${k} · ${[...sk].slice(0, 2).join(', ')}` : k);
+    return {
+      track: day.track,
+      when: lastVisit[lastVisit.length - 1].date,
+      name: ev?.name || lastVisit[0].title || '',
+      before: sorted(before).map(([k, n, sk]) => ({ key: nameOf(k, sk), n })),
+      repeated: sorted(before).filter(([k]) => now.has(k)).map(([k, n, sk]) => ({ key: nameOf(k, new Set([...sk].filter((x) => now.get(k).skills.has(x))).size ? new Set([...sk].filter((x) => now.get(k).skills.has(x))) : sk), before: n, now: now.get(k).n })),
+      cleared: sorted(before).filter(([k]) => !now.has(k)).map(([k, n, sk]) => ({ key: nameOf(k, sk), n })),
+    };
   }
 
   /* ---------- Build ---------- */
@@ -207,6 +379,9 @@
     if (setups.length) RP.push(`setup: ${setups.map((x) => `${lc(first(x.text))} (${label(sessions[x.i])})`).join('; ')}`);
     else if (tyreRuns.length) RP.push('no setup changes');
     const runPlan = RP.length ? RP.join(' · ').replace(/^./, (c) => c.toUpperCase()) : '';
+    const runRows = sessions.some((s) => s.details?.tyres || s.coach?.setup)
+      ? sessions.map((s, i) => ({ label: label(s), short: `S${i + 1}`, conditions: s.details?.conditions || '', tyres: s.details?.tyres || '', setup: s.coach?.setup || '' }))
+      : [];
 
     /* ----- Shared reads used by the overview and the bullets ----- */
     const ratedRows = perPoint.filter((r) => r.felt.some((v) => v != null));
@@ -220,12 +395,7 @@
         return shared.length ? { i, shared } : null;
       })
       .filter(Boolean);
-    const coachThemes = new Map();
-    sessions.forEach((s, i) => {
-      const th = themesIn([s.coach?.didPoorly, ...(s.coach?.feedback || [])].filter(Boolean).join(' '));
-      [...new Set([...th.skills, ...th.places])].forEach((k) => coachThemes.set(k, [...(coachThemes.get(k) || []), i]));
-    });
-    const repeatedCoach = [...coachThemes.entries()].filter(([, idx]) => idx.length >= 2).sort((a, b) => b[1].length - a[1].length)[0];
+    const repeatedCoach = repeatedTheme(sessions.map((s) => [s.coach?.didPoorly, ...(s.coach?.feedback || [])]));
 
     /* ----- Action plan steps: where each was set, and how it went ----- */
     const planSteps = [];
@@ -236,11 +406,14 @@
         planSteps.push({ key, text, setAt: si, levels: sessions.map((x) => (x.reflection?.followUp?.items || []).find((it) => it.text.trim().toLowerCase() === key)?.level || null) });
       })
     );
-    // A step "didn't improve" if it was rated 2+ times and never got better, or only ever reached Patchy.
+    // A step "didn't improve" if it was rated 2+ times and went backwards, or stayed at Not tried / Struggled.
+    // Staying at Developing means it's working, just not learned yet, so it isn't flagged.
     const stuck = stepList.filter((st) => {
       const h = st.history.map((x) => x.level);
-      return st.last < 4 && h.length >= 2 && h[h.length - 1] <= h[0];
+      return st.last < 4 && h.length >= 2 && (h[h.length - 1] < h[0] || (h[h.length - 1] === h[0] && st.last <= 2));
     });
+    // Same step, set again and again, never past Developing: a holding pattern
+    const plateauSteps = stepList.filter((st) => st.history.length >= 3 && st.history.every((x) => x.level === 3));
     const improving = stepList.filter((st) => {
       const h = st.history.map((x) => x.level);
       return h.length >= 2 && h[h.length - 1] > h[0] && st.last < 4;
@@ -258,38 +431,45 @@
       else if (r1 != null && r1 - r2 >= 0.7) tone = 'A fading';
       else if (avgAll >= 4) tone = 'A strong';
       else if (avgAll < 2.8) tone = 'A tough';
-      else tone = 'A mixed';
+      else {
+        const per = ratedSessions.map(avgRating);
+        const swing = per.slice(1).some((v, i) => Math.abs(v - per[i]) >= 1);
+        const flatPts = ratedRows.every((r) => { const v = r.felt.filter((x) => x != null); return Math.max(...v) - Math.min(...v) <= 1; });
+        tone = swing ? 'An up-and-down' : flatPts && (plateauSteps.length || ratedSessions.length >= 3) ? 'A flat' : 'A steady';
+      }
     }
-    P.push(`${tone || 'A'} ${n ? ordinalSessions(n) + '-session ' : ''}${kind} for ${name}${tone === 'A building' ? ', with the process getting better as the day went on' : tone === 'A fading' ? ', with the process slipping as the day went on' : ''}.`);
+    const flatDay = tone === 'A flat';
+    P.push(`${tone || 'A'} ${n ? ordinalSessions(n) + '-session ' : ''}${kind}${conditionsPhrase(sessions.map((s) => s.details?.conditions))} for ${name}${tone === 'A building' ? ', with the process getting better as the day went on' : tone === 'A fading' ? ', with the process slipping as the day went on' : flatDay ? ', where nothing really moved' : ''}.`);
 
-    const cWell = sessions.map((s, i) => ({ i, t: s.coach?.wentWell })).filter((x) => x.t);
+    const cWell = sessions.map((s, i) => ({ i, t: specific(s.coach?.wentWell) })).filter((x) => x.t);
     const nonIssue = /^\s*(nothing|none|n\/?a|-+|no(thing)? (major|much|really)|all good)\b/i;
     const cPoor = sessions.map((s, i) => ({ i, t: s.coach?.didPoorly })).filter((x) => x.t && !nonIssue.test(x.t));
     const pick2 = (arr) => (arr.length <= 2 ? arr : [arr[0], arr[arr.length - 1]]);
     const quoteList = (arr) => list(arr.map((x) => `“${lc(first(x.t))}”`));
-    const feltStrong = bestRow && bestRow.avgFelt >= 3.5;
+    const feltStrong = bestRow && bestRow.avgFelt >= 3.5 && (!worstRow || bestRow.avgFelt - worstRow.avgFelt >= 0.3);
     if (feltStrong || cWell.length) {
       const hp = pick2(cWell);
       let s1 = feltStrong ? `They felt best on ${lc(bestRow.point.name)}` : '';
       if (cWell.length) s1 += `${feltStrong ? ', and the coach' : 'The coach'} picked out ${quoteList(hp)} as ${hp.length === 1 ? 'the high point' : 'the high points'}`;
       P.push(s1 + '.');
     }
-    const weakRow = worstRow && worstRow !== bestRow && worstRow.avgFelt < 4 ? worstRow : null;
+    const weakRow = worstRow && worstRow !== bestRow && worstRow.avgFelt < 4 && bestRow.avgFelt - worstRow.avgFelt >= 0.3 ? worstRow : null;
     if (weakRow || cPoor.length) {
       let s2 = weakRow ? `The weaker side was ${lc(weakRow.point.name)}` : '';
-      if (repeatedCoach) s2 += `${weakRow ? ', and the coach' : 'The coach'} kept coming back to ${themeName(repeatedCoach[0])} (${repeatedCoach[1].length} sessions)`;
+      if (repeatedCoach) s2 += `${weakRow ? ', and the coach' : 'The coach'} kept coming back to ${repeatedCoach.name} (${repeatedCoach.idx.length} sessions)`;
       else if (cPoor.length) s2 += `${weakRow ? ', while the coach' : 'The coach'} wanted ${quoteList(pick2(cPoor))} fixed`;
       P.push(s2 + '.');
     }
     if (agreed.length) P.push(`Driver and coach spotted the same issue (${themeName(agreed[0].shared[0])}) in ${the(label(sessions[agreed[0].i]))}.`);
     if (stepList.length) {
       const bits = [];
-      if (fixed.length) bits.push(`${fixed.length} locked in`);
+      if (fixed.length) bits.push(`${fixed.length} learned`);
       if (stuck.length) bits.push(`${stuck.length} didn't improve`);
       else if (open.length + developing.length) bits.push(`${open.length + developing.length} still in progress`);
       P.push(`Of the action steps followed up, ${bits.join(' and ')}.`);
     }
     if (!reflected.length && !coached.length) P.push('No reflections or coach notes yet, so there is little to read into.');
+    const mix = kindMix(sessions);
     const paragraph = P.join(' ');
 
     /* =====================================================================
@@ -328,9 +508,16 @@
       const seq = v.join(' → ');
       const monoUp = v.every((x, j) => j === 0 || x >= v[j - 1]);
       const monoDown = v.every((x, j) => j === 0 || x <= v[j - 1]);
+      if (k === 'fitness') {
+        if (r.avgFelt <= 3) neg.push({ s: 5 + (3 - r.avgFelt), t: `**Fitness is an issue** (${seq}). It won't change within a day, so it's a training job away from the track.${sp(BAD[k])}` });
+        else if (v.length >= 2 && v[0] - v[v.length - 1] >= 2) neg.push({ s: 5, t: `**Fitness faded through the day** (${seq}).${sp(BAD[k])}` });
+        if (v.length >= 2 && mn >= 4 && r.avgFelt >= 4.5) pos.push({ s: 4 + r.avgFelt, t: `**Fitness was a strength** (${mn === 5 ? '5 every session' : 'averaged ' + fmt(r.avgFelt)}).${sp(GOOD[k])}` });
+        return;
+      }
       if (v.length >= 2 && mn >= 4 && r.avgFelt >= 4.5) pos.push({ s: 4 + r.avgFelt, t: `**${nm} was a strength** (${mn === 5 ? '5 every session' : 'averaged ' + fmt(r.avgFelt)}).${sp(GOOD[k])}` });
       else if (v.length >= 2 && v[v.length - 1] - v[0] >= 2) pos.push({ s: 5 + (v[v.length - 1] - v[0]), t: `**${nm} improved through the day** (${seq})${monoUp ? ', steadily, session on session' : ''}. Whatever changed is worth keeping.` });
-      if (v.length >= 3 && mx - mn >= 2 && !monoUp && !monoDown) neg.push({ s: 4 + (mx - mn), t: `**Inconsistent ${lc(nm)}** (${seq}). It came and went rather than building.${sp(BAD[k])}` });
+      const bigDrop = v.some((x, j) => j > 0 && v[j - 1] - x >= 2);
+      if (v.length >= 3 && mx - mn >= 2 && !monoUp && !monoDown && bigDrop) neg.push({ s: 4 + (mx - mn), t: `**Inconsistent ${lc(nm)}** (${seq}). It came and went rather than building.${sp(BAD[k])}` });
       else if (v.length >= 2 && v[0] - v[v.length - 1] >= 2) neg.push({ s: 5 + (v[0] - v[v.length - 1]), t: `**${nm} dropped through the day** (${seq}).${sp(BAD[k])}` });
       else if (v.length >= 3 && mx - mn <= 1 && r.avgFelt <= 3.5 && v[v.length - 1] <= v[0]) neg.push({ s: 3.5 + (3.5 - r.avgFelt), t: `**${nm} didn't improve** (${seq}). It stayed put while other things moved, so it needs its own focus.${sp(BAD[k])}` });
       else if (r.avgFelt <= 2.5) neg.push({ s: 4 + (3 - r.avgFelt), t: `**Low ${lc(nm)}** (avg ${fmt(r.avgFelt)}).${sp(BAD[k])}` });
@@ -338,15 +525,16 @@
     // Action plans: the core of "did the process work"
     fixed.forEach((st) => {
       const h = st.history.map((x) => levelLabel(x.level));
-      pos.push({ s: 5, t: `**Turned feedback into action:** ${q(st.text)} ${h.length > 1 ? `went ${h.join(' → ')}` : 'was locked in'}.` });
+      pos.push({ s: 5, t: `**Turned feedback into action:** ${q(st.text)} ${h.length > 1 ? `went ${h.join(' → ')}` : 'was learned'}.` });
     });
     improving.forEach((st) => pos.push({ s: 3.5, t: `**Moving the right way:** ${q(st.text)} went ${st.history.map((x) => levelLabel(x.level)).join(' → ')}. Not there yet, but building.` }));
+    plateauSteps.forEach((st) => neg.push({ s: 6.5, t: `**Same plan, no movement:** ${q(st.text)} was rated ${st.history.length} times and stayed at Developing every time. Repeating a step that isn't moving is laps, not practice: change the approach or make it smaller.` }));
     stuck.forEach((st) => neg.push({ s: 6, t: `**${q(st.text)} didn't improve** (${st.history.map((x) => levelLabel(x.level)).join(' → ')}). It was meant to get better and didn't, so either the step needs changing or it needs more focus.` }));
     open.filter((st) => !stuck.includes(st)).forEach((st) => neg.push({ s: 4.5, t: `**${q(st.text)} hasn't landed** (${levelLabel(st.last).toLowerCase()}). ${st.last === 1 ? 'It was never tried, so it may not have been the right step or was one too many.' : 'Tried but not executed: it may need breaking into a smaller step.'}` }));
-    if (repeatedCoach) neg.push({ s: 5 + repeatedCoach[1].length, t: `**The coach flagged ${themeName(repeatedCoach[0])} in ${repeatedCoach[1].length} sessions** (${list(repeatedCoach[1].map((i) => label(sessions[i])))}). A repeated note means it isn't sticking yet.` });
+    if (repeatedCoach) neg.push({ s: 5 + repeatedCoach.idx.length, t: `**The coach flagged ${repeatedCoach.name} in ${repeatedCoach.idx.length} sessions** (${list(repeatedCoach.idx.map((i) => label(sessions[i])))}). A repeated note means it isn't sticking yet.` });
     if (agreed.length >= 2) pos.push({ s: 4, t: `**Reading their own driving well:** driver and coach independently flagged the same issue in ${agreed.length} sessions (${list(agreed.map((a) => label(sessions[a.i])))}).` });
     const acts = words.filter((w) => w.src === 'action');
-    const avoidN = acts.filter((w) => RX.avoid.test(w.text)).length;
+    const avoidN = acts.filter((w) => isAvoid(w.text)).length;
     if (avoidN >= 2) neg.push({ s: 4.5, t: `**${avoidN} action steps were written as “don't” or “avoid”.** Goals phrased as things to avoid make drivers picture the mistake.` });
     // Results as growth: one combined bullet (position + gap to the leader), only when it shows progression.
     const res = sessions.filter((s) => s.details?.position || s.details?.gapP1 != null);
@@ -406,7 +594,7 @@
       `${p.name} averaged ${fmt(st.avg)}` + (st.n > 1 && st.min < st.avg - 0.4 ? `, dipping to ${st.min} in ${the(st.minAt)}` : '') + (st.drop >= 2 ? ` (a drop of ${st.drop} within the day)` : '') + '. ';
     const wt = (st, extra = 0) => 3 + (3 - st.avg) * 3 + st.drop + extra;
 
-    const avoidActs = actions.filter((w) => RX.avoid.test(w.text));
+    const avoidActs = actions.filter((w) => isAvoid(w.text));
     const avoidHeavy = avoidActs.length >= 2 || (actions.length && avoidActs.length / actions.length >= 0.3 && avoidActs.length);
     const rewriteCue = 'Rewrite every action step as a “do” before going out. Say what you will do, not what you won’t (e.g. “brake at the 50 board”, not “don’t brake late”).';
 
@@ -553,7 +741,7 @@
       const r1 = avgRating(ratedSessions[0]), r2 = avgRating(ratedSessions[ratedSessions.length - 1]);
       const fitDrop = sF && sF.drop >= 2;
       if (r2 - r1 <= -1) {
-        insights.push({ type: 'watch', key: 'fade', weight: 4, title: 'Faded through the day', body: `Process scores dropped from ${fmt(r1)} to ${fmt(r2)}. ` + (fitDrop ? 'Fitness dropped too, so part of this may be physical.' : 'Fitness held up, so this looks mental: frustration carried over, or no real reset between sessions.'), evidence: [], cue: 'Build a 10-minute reset between sessions: water, away from the data, then one cue for the next run.' });
+        insights.push({ type: 'watch', key: 'fade', weight: fitDrop ? 9 : 4, title: fitDrop ? 'Faded through the day: physical first' : 'Faded through the day', body: `Process scores dropped from ${fmt(r1)} to ${fmt(r2)}. ` + (fitDrop ? 'Fitness dropped with them, so the other drops (tension, commitment, focus) most likely follow the body tiring rather than being separate mental problems.' : 'Fitness held up, so this looks mental: frustration carried over, or no real reset between sessions.'), evidence: [], cue: fitDrop ? 'Fix the body first: a fitness block, and shorter runs until it is built. Then see which mental flags are still there.' : 'Build a 10-minute reset between sessions: water, away from the data, then one cue for the next run.' });
       } else if (r2 - r1 >= 1) {
         insights.push({ type: 'strength', key: 'build', weight: 2, title: 'Built into the day', body: `Process scores rose from ${fmt(r1)} to ${fmt(r2)}. The plan-review-adjust loop is working; ${name === 'The driver' ? 'the driver is' : name + ' is'} learning within the day, not just between events.`, evidence: [] });
       }
@@ -574,7 +762,7 @@
       insights.push({ type: 'note', key: 'struggled', weight: 3, title: 'Trying, not yet executing', body: `${struggled.length} steps were attempted but not done well. The intent is there; the skill isn't automatic yet. That calls for smaller steps or rehearsal, not more effort.`, evidence: struggled.map((st) => ({ text: st.text, at: 'Struggled' })), cue: 'Visualise the step for three laps in your head before you go out.' });
     }
     if (fixed.length && followTotal && followCounts[3] / followTotal >= 0.5) {
-      insights.push({ type: 'strength', key: 'execution', weight: 2, title: 'Strong follow-through', body: 'More than half of the action steps were locked in. Plans from the analysis are turning into behaviour on track. That is the whole loop working.', evidence: fixed.map((st) => ({ text: st.text, at: 'Locked in' })) });
+      insights.push({ type: 'strength', key: 'execution', weight: 2, title: 'Strong follow-through', body: 'More than half of the action steps were learned. Plans from the analysis are turning into behaviour on track. That is the whole loop working.', evidence: fixed.map((st) => ({ text: st.text, at: 'Learned' })) });
     }
 
     /* ----- "Could be related": link a mental flag to what was said about the driving.
@@ -596,7 +784,34 @@
       if (hits.length) ins.link = { text: L.text, evidence: hits.slice(0, 2).map((w) => ({ text: w.text, at: w.at + (w.src.startsWith('coach') ? ' · coach' : '') })) };
     });
 
+    if (flatDay || plateauSteps.length >= 2) {
+      insights.push({ type: 'watch', key: 'plateau', weight: 6, title: 'Holding pattern', body: `${flatDay ? 'Same ratings and the same pace all day. ' : ''}${plateauSteps.length ? `${plateauSteps.length === 1 ? q(plateauSteps[0].text) + ' was' : plateauSteps.length + ' action steps were'} set again and again and stayed at Developing. ` : ''}Nothing went wrong, but nothing moved. A plateau like this usually means the plan has gone stale, not the driver.`, evidence: plateauSteps.slice(0, 2).map((st) => ({ text: st.text, at: `Developing × ${st.history.length}` })), cue: 'Change one thing on purpose: a new reference point, a different line or a smaller step, and judge it after one run.' });
+    }
     insights.sort((a, b) => (a.type === b.type ? b.weight - a.weight : a.type === 'watch' ? -1 : b.type === 'watch' ? 1 : a.type === 'note' ? -1 : 1));
+    // Keep it actionable: at most 3 Watch cards (the rest become Notes), 3 Notes and 2 Strengths.
+    {
+      let w = 0;
+      insights.forEach((x) => { if (x.type === 'watch' && ++w > 3) x.type = 'note'; });
+      insights.sort((a, b) => (a.type === b.type ? b.weight - a.weight : a.type === 'watch' ? -1 : b.type === 'watch' ? 1 : a.type === 'note' ? -1 : 1));
+      const cap = { watch: 3, note: 3, strength: 2 }, seen = { watch: 0, note: 0, strength: 0 };
+      const kept = insights.filter((x) => ++seen[x.type] <= cap[x.type]);
+      insights.length = 0;
+      insights.push(...kept);
+    }
+    // Everything is kept for patterns over time; the summary shows only the 3 most definitive.
+    const allInsights = [...insights];
+    insights.length = Math.min(insights.length, 3);
+
+    /** The latest management point (from the last plan or coach feedback that has one). */
+    function managementFocus() {
+      for (let i = sessions.length - 1; i >= 0; i--) {
+        const a = sessions[i].analysis || {}, c = sessions[i].coach || {};
+        const fb = (c.feedback || []).filter(Boolean), ac = (a.actions || []).filter(Boolean);
+        const hit = fb.map((t, j) => ({ t, k: kindAt(c.feedback, c.feedbackKinds, j), who: 'coach' })).concat(ac.map((t, j) => ({ t, k: kindAt(a.actions, a.actionKinds, j), who: 'driver' }))).find((x) => x.k === 'mgmt');
+        if (hit) return { title: hit.t, body: `Set by the ${hit.who} after ${label(sessions[i])}. How the session is run, not how the car is driven.` };
+      }
+      return null;
+    }
 
     /* =====================================================================
      * 3. Next time out: one technical, one mental
@@ -605,7 +820,11 @@
     // Otherwise, use where the day finished: the latest plan, not yet tested on track.
     const problemSrc = new Set(['felt-notmax', 'an-improve', 'coach-poor', 'coach-fb', 'action']);
     const tally = new Map();
-    words.filter((w) => problemSrc.has(w.src)).forEach((w) => {
+    // Breathing, relaxing and routines are mental cues, not technical themes
+    const mentalCue = /\b(breath\w*|relax\w*|loose|calm|routine|reset)\b/i;
+    // Only technical lines count: management and mental items are not driving technique
+    const kindOfLine = (w) => { if (w.src === 'action') { const a = w.s.analysis || {}; const i = (a.actions || []).indexOf(w.text); return i >= 0 ? kindAt(a.actions, a.actionKinds, i) : guessKind(w.text); } if (w.src === 'coach-fb') { const c = w.s.coach || {}; const i = (c.feedback || []).indexOf(w.text); return i >= 0 ? kindAt(c.feedback, c.feedbackKinds, i) : guessKind(w.text); } return 'tech'; };
+    words.filter((w) => problemSrc.has(w.src) && !mentalCue.test(w.text) && kindOfLine(w) === 'tech').forEach((w) => {
       const { places, skills } = themesIn(w.text);
       const keys = places.length && skills.length ? places.flatMap((p) => skills.map((k) => `${k} in ${placeName(p)}`)) : places.length ? places.map(placeName) : skills;
       const si = sessions.indexOf(w.s);
@@ -700,12 +919,19 @@
       perPoint,
       stepList,
       planSteps,
+      fixed,
+      stuck,
       takeaways,
       runPlan,
+      runRows,
       followCounts,
-      paragraph,
+      // The feedback-mix line goes last, once the mental read is known
+      paragraph: [paragraph, kindMixSentence(mix, insights.find((i) => i.type === 'watch' && !/^(fade|plateau|nottried|struggled)$/.test(i.key))?.title)].filter(Boolean).join(' '),
+      mix,
+      allInsights,
       insights,
-      nextFocus: { technical, mental },
+      nextFocus: { technical, mental, management: managementFocus() },
+      trackMemory: trackMemory(dayId),
       guide,
       reflectedCount: reflected.length,
       analysedCount: analysed.length,
@@ -752,7 +978,7 @@
     // Mental-performance flags: recurring, new, resolved (only when today was reflected on)
     out.todayRated = today.reflectedCount > 0;
     if (!out.todayRated) return out;
-    const flags = (b) => new Map(b.insights.filter((i) => i.type !== 'strength').map((i) => [i.key.replace('-mismatch', ''), i.title]));
+    const flags = (b) => new Map(b.allInsights.filter((i) => i.type !== 'strength').map((i) => [i.key.replace('-mismatch', ''), i.title]));
     const todayF = flags(today);
     const beforeF = before.map(flags);
     todayF.forEach((title, key) => {
@@ -777,9 +1003,381 @@
     return out;
   }
 
+  /**
+   * Event summary: the big picture across all of an event's days
+   * (a race weekend or a multi-day test). Built from each day's summary.
+   */
+  function eventBuild(eventId) {
+    const ev = Store.event(eventId);
+    const days = Store.daysForEvent(eventId);
+    const name = (Store.profile().name || '').split(' ')[0] || 'The driver';
+    const B = days.map((d) => build(d.id));
+    const n = days.length;
+    const dayName = (i) => `Day ${i + 1}`;
+    const P = [];
+
+    /* ----- What they worked on: follow-through per day, and steps carried across days ----- */
+    const work = (() => {
+      const perDay = B.map((b) => {
+        const counts = [0, 0, 0, 0];
+        b.planSteps.forEach((p) => p.levels.forEach((l) => { if (l) counts[l - 1]++; }));
+        const rated = counts.reduce((x, y) => x + y, 0);
+        return { steps: b.planSteps.length, counts, rated, learned: rated ? Math.round((counts[3] / rated) * 100) : null };
+      });
+      const byKey = new Map();
+      B.forEach((b, i) => b.planSteps.forEach((p) => {
+        const e = byKey.get(p.key) || { text: p.text, days: new Array(n).fill(null) };
+        e.days[i] = [...p.levels].reverse().find(Boolean) || 0; // 0 = planned that day, not rated
+        byKey.set(p.key, e);
+      }));
+      const onDays = (e) => e.days.filter((v) => v != null).length;
+      const carried = [...byKey.values()].filter((e) => onDays(e) >= 2).sort((a, b) => onDays(b) - onDays(a)).slice(0, 6);
+      return { perDay, carried };
+    })();
+
+    /* ----- Process by day ----- */
+    const grid = Store.points()
+      .map((p) => {
+        const vals = B.map((b) => b.perPoint.find((r) => r.point.id === p.id)?.avgFelt ?? null);
+        return { point: p, vals, avg: avg(vals) };
+      })
+      .filter((r) => r.vals.some((v) => v != null));
+    const dayAvg = B.map((b) => avg(b.perPoint.map((r) => r.avgFelt)));
+    const dv = dayAvg.map((v, i) => ({ v, i })).filter((x) => x.v != null);
+
+    /* ----- Overview ----- */
+    const types = [...new Set(days.map((d) => d.dayType))];
+    const nWord = ordinalSessions(n);
+    const ofN = (k) => (k === n ? (n === 2 ? 'both days' : `all ${n} days`) : `${k} of the ${n} days`);
+    const kind = !n ? 'new event' : types.includes('race') ? (n > 1 ? `${nWord}-day race weekend` : 'race day') : n > 1 ? `${nWord}-day test` : 'test day';
+    let tone = '';
+    const all = avg(dv.map((x) => x.v));
+    if (dv.length >= 2 && dv[dv.length - 1].v - dv[0].v >= 0.5) tone = 'building';
+    else if (dv.length >= 2 && dv[0].v - dv[dv.length - 1].v >= 0.5) tone = 'fading';
+    else if (all != null) tone = all >= 4 ? 'strong' : all < 2.8 ? 'tough' : 'up-and-down';
+    const evConds = conditionsPhrase(days.flatMap((d) => Store.sessionsForDay(d.id).map((x) => x.details?.conditions)));
+    P.push(`${tone ? (tone === 'up-and-down' ? 'An up-and-down' : 'A ' + tone) : 'A'} ${kind}${evConds} for ${name}${tone === 'building' ? ', with the process stronger by the end' : tone === 'fading' ? ', with the process slipping by the end' : ''}.`);
+    if (grid.length) {
+      const sorted = [...grid].sort((a, b) => b.avg - a.avg);
+      let s = `Across the event they were strongest on ${lc(sorted[0].point.name)}`;
+      if (sorted.length > 1 && sorted[sorted.length - 1].avg < sorted[0].avg) s += ` and weakest on ${lc(sorted[sorted.length - 1].point.name)}`;
+      const movers = grid
+        .map((r) => { const v = r.vals.filter((x) => x != null); return { r, d: v.length >= 2 ? v[v.length - 1] - v[0] : 0, v }; })
+        .filter((m) => Math.abs(m.d) >= 1)
+        .sort((a, b) => Math.abs(b.d) - Math.abs(a.d))[0];
+      if (movers) s += `, while ${lc(movers.r.point.name)} ${movers.d > 0 ? 'grew' : 'dropped'} from ${fmt(movers.v[0])} to ${fmt(movers.v[movers.v.length - 1])} over the ${n > 1 ? n + ' days' : 'day'}`;
+      P.push(s + '.');
+    }
+    // The coach: the latest day verdict, plus any theme that came back on more than one day
+    const verdicts = days.map((d, i) => ({ i, t: d.coachSummary?.text })).filter((x) => x.t);
+    const lastV = verdicts[verdicts.length - 1];
+    const firstSentence = (t) => String(t).split(/(?<=[.!?])\s|\n/)[0].replace(/[.\s]+$/, '');
+    const coachRepeat = repeatedTheme(days.map((d) => Store.sessionsForDay(d.id).flatMap((x) => [x.coach?.didPoorly, ...(x.coach?.feedback || [])])));
+    const lastVs = lastV && specific(lastV.t);
+    if (lastVs) P.push(`The coach's verdict on ${n > 1 ? dayName(lastV.i).toLowerCase() : 'the day'}: “${lastVs}”.`);
+    if (coachRepeat) P.push(`The coach came back to ${coachRepeat.name} on ${ofN(coachRepeat.idx.length)}.`);
+    const fixedAll = B.flatMap((b) => b.fixed);
+    const stuckAll = B.flatMap((b) => b.stuck);
+    if (fixedAll.length || stuckAll.length) P.push(`${fixedAll.length} action step${fixedAll.length === 1 ? ' was' : 's were'} learned${stuckAll.length ? `, and ${stuckAll.length} didn't improve` : ''}.`);
+
+    /* ----- Results across the whole event (growth only) ----- */
+    const allSess = days.flatMap((d) => Store.sessionsForDay(d.id));
+    const rLabels = days.flatMap((d, i) => Store.sessionsForDay(d.id).map((s, j) => `${i + 1}.${j + 1}`));
+    const pv = allSess.map((s) => s.details?.position).filter((v) => v);
+    const gv = allSess.map((s) => s.details?.gapP1).filter((v) => v != null);
+    const growth = [];
+    if (pv.length >= 2 && pv[pv.length - 1] < pv[0]) growth.push(`P${pv[0]} → P${pv[pv.length - 1]}`);
+    if (gv.length >= 2 && gv[gv.length - 1] < gv[0]) growth.push(`${gap(gv[0])} → ${gap(gv[gv.length - 1])} to the leader`);
+
+    /* ----- Positives / learning, big picture ----- */
+    const pos = [], neg = [];
+    grid.forEach((r) => {
+      const v = r.vals.filter((x) => x != null);
+      if (v.length < 2) return;
+      const seq = v.map(fmt).join(' → ');
+      if (v.every((x) => x >= 4.3)) pos.push({ s: 5 + r.avg, t: `**${r.point.name} was a strength all event** (${seq} by day).` });
+      else if (v[v.length - 1] - v[0] >= 1) pos.push({ s: 5 + (v[v.length - 1] - v[0]), t: `**${r.point.name} grew across the event** (${seq} by day). Whatever changed between days is worth keeping.` });
+      if (r.point.key === 'fitness' && r.avg <= 3) neg.push({ s: 5 + (3 - r.avg), t: `**Fitness is an issue** (${seq} by day). It's a training job away from the track, not something to fix at the event.` });
+      else if (v.every((x) => x <= 3)) neg.push({ s: 5 + (3 - r.avg), t: `**${r.point.name} was low every day** (${seq}). It's a pattern, not a bad day, so it needs its own plan.` });
+      else if (v[0] - v[v.length - 1] >= 1) neg.push({ s: 5 + (v[0] - v[v.length - 1]), t: `**${r.point.name} dropped across the event** (${seq} by day).` });
+    });
+    // Mental flags day by day
+    const flagDays = new Map();
+    B.forEach((b, i) =>
+      b.allInsights.filter((x) => x.type !== 'strength').forEach((x) => {
+        const k = x.key.replace('-mismatch', '');
+        const f = flagDays.get(k) || { title: x.title, cue: x.cue, type: x.type, days: [] };
+        f.days.push(i);
+        f.title = x.title;
+        if (x.cue) f.cue = x.cue;
+        flagDays.set(k, f);
+      })
+    );
+    const flags = [...flagDays.values()].sort((a, b) => b.days.length - a.days.length);
+    const lastReflected = [...B.keys()].reverse().find((i) => B[i].reflectedCount);
+    flags.filter((f) => f.days.length >= 2).forEach((f) => neg.push({ s: 5.5 + f.days.length, t: `**“${f.title}” came up on ${ofN(f.days.length)}.** A repeat across days makes it a pattern to work on, not a one-off.` }));
+    flags
+      .filter((f) => f.days.length === 1 && lastReflected != null && f.days[0] < lastReflected && f.type === 'watch')
+      .slice(0, 1)
+      .forEach((f) => pos.push({ s: 5, t: `**Moved past “${f.title.toLowerCase()}”:** flagged on ${dayName(f.days[0])}, not on later days.` }));
+    if (fixedAll.length >= 2) pos.push({ s: 4.5 + fixedAll.length * 0.2, t: `**${fixedAll.length} action steps learned** across the event, including ${q(fixedAll[fixedAll.length - 1].text)}.` });
+    stuckAll.slice(0, 1).forEach((st) => neg.push({ s: 5.5, t: `**${q(st.text)} didn't improve** (${st.history.map((x) => levelLabel(x.level)).join(' → ')}).` }));
+    if (coachRepeat) neg.push({ s: 5 + coachRepeat.idx.length, t: `**The coach flagged ${coachRepeat.name} on ${ofN(coachRepeat.idx.length)}.** It's carrying over from day to day.` });
+    if (growth.length) pos.push({ s: 6.2, t: `**Built over the event:** ${growth.join(', ')} from the first session to the last.` });
+    const takeaways = {
+      positives: pos.filter((x) => x.s >= 4).sort((a, b) => b.s - a.s).slice(0, 3).map((x) => x.t),
+      learning: neg.filter((x) => x.s >= 4).sort((a, b) => b.s - a.s).slice(0, 3).map((x) => x.t),
+    };
+
+    /* ----- Next event: one technical, one mental ----- */
+    const techDays = new Map();
+    const probe = (t) => t && themesIn(t);
+    days.forEach((d, i) =>
+      Store.sessionsForDay(d.id).forEach((s) => {
+        [s.reflection?.notMaximised, s.analysis?.improve, ...(s.analysis?.actions || []), s.coach?.didPoorly, ...(s.coach?.feedback || [])].filter(Boolean).forEach((t) => {
+          const { places, skills } = probe(t);
+          const keys = places.length && skills.length ? places.flatMap((p) => skills.map((k) => `${k} in ${placeName(p)}`)) : places.length ? places.map(placeName) : skills;
+          keys.forEach((k) => techDays.set(k, new Set([...(techDays.get(k) || []), i])));
+        });
+      })
+    );
+    const topTech = [...techDays.entries()].filter(([, s]) => s.size >= 2).sort((a, b) => b[1].size - a[1].size || (b[0].includes(' in ') ? 1 : 0) - (a[0].includes(' in ') ? 1 : 0))[0];
+    const lastB = [...B].reverse().find((b) => b.nextFocus.technical || b.nextFocus.mental);
+    const technical = topTech
+      ? { title: topTech[0].charAt(0).toUpperCase() + topTech[0].slice(1), body: `This came up on ${ofN(topTech[1].size)}. A theme that survives from one day to the next is the clearest job for the next event.` }
+      : lastB?.nextFocus.technical || null;
+    const topFlag = flags.find((f) => f.cue && f.days.length >= 2) || null;
+    const mental = topFlag ? { title: topFlag.title, body: topFlag.cue, days: topFlag.days.length } : lastB?.nextFocus.mental || null;
+
+    return {
+      event: ev,
+      days,
+      work,
+      builds: B,
+      dayLabels: days.map((d, i) => `D${i + 1}`),
+      grid,
+      paragraph: [P.join(' '), kindMixSentence(kindMix(days.flatMap((d) => Store.sessionsForDay(d.id))), flags.find((f) => f.type === 'watch' && f.days.length >= 2)?.title)].filter(Boolean).join(' '),
+      takeaways,
+      flags,
+      verdicts,
+      results: { groups: (() => { let k = 0; return days.map((d, i) => { const g = { start: k, label: `Day ${i + 1}` }; k += Store.sessionsForDay(d.id).length; return g; }).filter((g, i, arr) => i === arr.length - 1 || g.start < (arr[i + 1]?.start ?? Infinity)); })(), conds: allSess.map((x) => x.details?.conditions), labels: rLabels, gaps: allSess.map((s) => s.details?.gapP1 ?? null), pos: allSess.map((s) => s.details?.position ?? null), mates: allSess.map((s) => s.details?.gapTeammate ?? null) },
+      nextFocus: { technical, mental },
+    };
+  }
+
+  /**
+   * Common trends: what keeps coming up recently, measured in sessions, not all-time days.
+   * Window: the last 3 days with a reflection (up to the given date). For a process point,
+   * "weak" means rated 1 or 2 in a session. Other flags count the days they came up on.
+   */
+  const POINT_KEYS = ['clarity', 'fitness', 'body', 'commitment', 'approach', 'present', 'self', 'acceptance'];
+  function commonTrends(uptoDate) {
+    const days = Store.days()
+      .filter((d) => (!uptoDate || d.date <= uptoDate) && Store.sessionsForDay(d.id).some((s) => s.reflection))
+      .slice(0, 3);
+    if (!days.length) return { days: 0, sessions: 0, items: [] };
+    const sessions = days.flatMap((d) => Store.sessionsForDay(d.id).filter((s) => s.reflection));
+    const pts = Store.points({ includeInactive: true });
+    const tally = new Map();
+    days.forEach((d) => {
+      build(d.id).allInsights.filter((x) => x.type !== 'strength').forEach((x) => {
+        const k = x.key.replace('-mismatch', '');
+        const t = tally.get(k) || { key: k, title: x.title, cue: x.cue || '', dayHits: new Set() };
+        t.dayHits.add(d.id);
+        if (!t.cue && x.cue) t.cue = x.cue;
+        tally.set(k, t);
+      });
+    });
+    const items = [];
+    tally.forEach((t) => {
+      if (POINT_KEYS.includes(t.key)) {
+        const p = pts.find((x) => x.key === t.key);
+        const rated = p ? sessions.filter((s) => s.reflection.ratings?.[p.id] != null) : [];
+        const weak = rated.filter((s) => s.reflection.ratings[p.id] <= 2).length;
+        if (weak >= 2) items.push({ ...t, point: p?.name, weak, of: rated.length, share: weak / rated.length });
+      } else if (t.dayHits.size >= 2) {
+        items.push({ ...t, dayCount: t.dayHits.size, share: t.dayHits.size / days.length });
+      }
+    });
+    items.sort((x, y) => y.share - x.share);
+    // From day one: points stuck at exactly 3, and the strongest points, so there's always a read
+    const ratedOf = (p) => sessions.map((s) => s.reflection.ratings?.[p.id]).filter((v) => v != null);
+    const active = Store.points();
+    const latest = Store.sessionsForDay(days[0].id).filter((s) => s.reflection);
+    const stuckPts = active.filter((p) => {
+      const v = latest.map((s) => s.reflection.ratings?.[p.id]).filter((x) => x != null);
+      return v.length >= 3 && v.every((x) => x === 3) && !items.some((t) => t.point === p.name);
+    });
+    if (stuckPts.length) {
+      const names = stuckPts.map((p) => p.name);
+      items.push({ kind: 'stuck', key: 'stuck', title: stuckPts.length === 1 ? `${names[0]} stuck at 3` : `${stuckPts.length} process points stuck at 3`, point: stuckPts.length <= 3 ? names.join(', ') : `${names.slice(0, 3).join(', ')} and ${stuckPts.length - 3} more`, of: latest.length, share: 0.5, cue: 'Pick one specific thing that would make one of them a 4 next session.' });
+    }
+    const strengths = active
+      .filter((p) => !stuckPts.includes(p))
+      .map((p) => { const v = ratedOf(p); const strong = v.filter((x) => x >= 4).length; return { kind: 'strength', key: 'str-' + p.id, title: `${p.name} is a strength`, point: p.name, strong, of: v.length, share: v.length ? strong / v.length : 0 }; })
+      .filter((t) => t.of >= 2 && t.share >= 0.5)
+      .sort((a, b) => b.share - a.share || b.of - a.of)
+      .slice(0, 2);
+    const issues = items.slice(0, 4);
+    return { days: days.length, sessions: sessions.length, items: [...issues, ...strengths].slice(0, 5) };
+  }
+
+  /* =====================================================================
+   * Trends across events
+   * ===================================================================== */
+
+  /** Events (with their days) and standalone days, oldest first. Only ones with reflections. */
+  function outings() {
+    const out = [];
+    Store.events().forEach((e) => {
+      const ds = Store.daysForEvent(e.id);
+      if (ds.length) out.push({ id: e.id, kind: 'event', name: e.name || 'Event', days: ds, start: ds[0].date, end: ds[ds.length - 1].date });
+    });
+    Store.days()
+      .filter((d) => !d.eventId || !Store.event(d.eventId))
+      .forEach((d) => out.push({ id: d.id, kind: 'day', name: d.title || '', days: [d], start: d.date, end: d.date }));
+    out.forEach((o) => (o.sessions = o.days.flatMap((d) => Store.sessionsForDay(d.id)).filter((s) => s.reflection)));
+    return out.filter((o) => o.sessions.length).sort((a, b) => a.end.localeCompare(b.end));
+  }
+
+  const INTERVALS = [
+    { value: 'day', label: 'Last day' },
+    { value: 'e1', label: 'Last event' },
+    { value: 'e3', label: 'Last 3' },
+    { value: 'e10', label: 'Last 10' },
+    { value: 'all', label: 'All' },
+  ];
+
+  /** The units (days or events) in the chosen window, and the same-sized window before it. */
+  function windowFor(interval) {
+    if (interval === 'day') {
+      const days = Store.days().filter((d) => Store.sessionsForDay(d.id).some((s) => s.reflection)).reverse();
+      const unit = (d) => ({ id: d.id, name: d.title || '', start: d.date, end: d.date, days: [d], sessions: Store.sessionsForDay(d.id).filter((s) => s.reflection) });
+      return { cur: days.slice(-1).map(unit), prev: days.slice(-2, -1).map(unit) };
+    }
+    const all = outings();
+    if (interval === 'all') return { cur: all, prev: [] };
+    const k = { e1: 1, e3: 3, e10: 10 }[interval] || 3;
+    return { cur: all.slice(-k), prev: all.slice(-2 * k, -k) };
+  }
+
+  const ratingOf = (s, p) => s.reflection?.ratings?.[p.id] ?? null;
+
+  /**
+   * How each process point relates to pace. Gaps are compared within the same day
+   * (gap minus that day's average), so different tracks and conditions don't skew it.
+   * Returns, per point, how much quicker the driver was when it was rated 4–5 vs 1–3.
+   */
+  function paceLinks() {
+    const pts = Store.points();
+    const rows = [];
+    const byDay = new Map();
+    Store.allSessions().forEach((s) => {
+      if (s.details?.gapP1 == null || !s.reflection) return;
+      byDay.set(s.dayId, [...(byDay.get(s.dayId) || []), s]);
+    });
+    const resid = new Map();
+    byDay.forEach((list) => {
+      if (list.length < 2) return;
+      const m = avg(list.map((s) => s.details.gapP1));
+      list.forEach((s) => resid.set(s.id, s.details.gapP1 - m));
+    });
+    const ss = [...resid.keys()].map((id) => Store.session(id));
+    pts.forEach((p) => {
+      const hi = ss.filter((s) => ratingOf(s, p) >= 4);
+      const lo = ss.filter((s) => ratingOf(s, p) != null && ratingOf(s, p) <= 3);
+      if (hi.length < 3 || lo.length < 3) return;
+      const diff = avg(lo.map((s) => resid.get(s.id))) - avg(hi.map((s) => resid.get(s.id)));
+      rows.push({ point: p, diff, hi: hi.length, lo: lo.length });
+    });
+    return { sessions: ss.length, rows: rows.sort((a, b) => b.diff - a.diff) };
+  }
+
+  /**
+   * Pressure: process points in practice/testing vs counted sessions (qualifying, races),
+   * and how the gap to P1 changes between them on the same day.
+   */
+  function pressure(sessions) {
+    const pts = Store.points();
+    const all = (sessions || Store.allSessions()).filter((s) => s.reflection);
+    const counted = all.filter((s) => Store.isCounted(s));
+    const practice = all.filter((s) => !Store.isCounted(s));
+    if (counted.length < 2 || practice.length < 2) return null;
+    const rows = pts
+      .map((p) => {
+        const a = avg(practice.map((s) => ratingOf(s, p)));
+        const b = avg(counted.map((s) => ratingOf(s, p)));
+        return a != null && b != null ? { point: p, practice: a, counted: b, delta: b - a } : null;
+      })
+      .filter(Boolean);
+    // Gap change on days that had both
+    const dayDiffs = [];
+    const byDay = new Map();
+    all.forEach((s) => byDay.set(s.dayId, [...(byDay.get(s.dayId) || []), s]));
+    byDay.forEach((list) => {
+      const pg = list.filter((s) => !Store.isCounted(s) && s.details?.gapP1 != null).map((s) => s.details.gapP1);
+      const cg = list.filter((s) => Store.isCounted(s) && s.details?.gapP1 != null).map((s) => s.details.gapP1);
+      if (pg.length && cg.length) dayDiffs.push(avg(cg) - avg(pg));
+    });
+    const worst = [...rows].sort((a, b) => a.delta - b.delta)[0];
+    return { rows, counted: counted.length, practice: practice.length, gapDelta: dayDiffs.length ? avg(dayDiffs) : null, gapDays: dayDiffs.length, worst };
+  }
+
+  function trends(interval) {
+    const { cur, prev } = windowFor(interval);
+    const pts = Store.points();
+    const curS = cur.flatMap((u) => u.sessions);
+    const prevS = prev.flatMap((u) => u.sessions);
+    const radar = pts.map((p) => ({ point: p, cur: avg(curS.map((s) => ratingOf(s, p))), prev: avg(prevS.map((s) => ratingOf(s, p))) }));
+    let k = 0;
+    const groups = cur.map((u) => {
+      const g = { start: k, label: u.start === u.end ? shortDate(u.start) : shortDate(u.end) };
+      k += u.sessions.length;
+      return g;
+    });
+    const deep = pts.map((p) => {
+      const values = curS.map((s) => ratingOf(s, p));
+      const perUnit = cur.map((u) => ({ name: u.name, date: u.end, avg: avg(u.sessions.map((s) => ratingOf(s, p))) })).filter((x) => x.avg != null);
+      return { point: p, values, perUnit, avg: avg(values) };
+    });
+    const counts = [0, 0, 0, 0];
+    curS.forEach((s) => (s.reflection?.followUp?.items || []).forEach((it) => it.level && counts[it.level - 1]++));
+    return {
+      interval, cur, prev, sessions: curS, radar, groups,
+      conditions: curS.map((s) => s.details?.conditions || null),
+      labels: curS.map((s) => Store.sessionLabel(s)),
+      deep, counts,
+    };
+  }
+
+  function shortDate(iso) {
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  }
+
+  function eventToText(es) {
+    const L = [];
+    const plain = (t) => t.replace(/\*\*/g, '');
+    L.push(`THE PROCESS — ${es.event.name || 'Event'}`, '', es.paragraph, '');
+    if (es.takeaways.positives.length) L.push('POSITIVES', ...es.takeaways.positives.map((t) => '+ ' + plain(t)), '');
+    if (es.takeaways.learning.length) L.push('LEARNING OPPORTUNITIES', ...es.takeaways.learning.map((t) => '• ' + plain(t)), '');
+    if (es.grid.length) L.push('PROCESS BY DAY', ...es.grid.map((r) => `  ${r.point.name}: ${r.vals.map((v) => fmt(v)).join(' / ')}`), '');
+    if (es.flags.length) L.push('MENTAL PATTERNS', ...es.flags.map((f) => `  ${f.title}: ${f.days.map((i) => 'Day ' + (i + 1)).join(', ')}`), '');
+    es.verdicts.forEach((v) => L.push(`COACH, DAY ${v.i + 1}: ${v.t}`));
+    if (es.verdicts.length) L.push('');
+    const nf = es.nextFocus;
+    if (nf.technical || nf.mental) {
+      L.push('NEXT EVENT');
+      if (nf.technical) L.push(`  Technical: ${nf.technical.title}. ${nf.technical.body}`);
+      if (nf.mental) L.push(`  Mental: ${nf.mental.body}`);
+    }
+    return L.join('\n').trim();
+  }
+
   function detailsLine(d) {
     if (!d) return '';
-    return [d.conditions, d.tyres && d.tyres + ' tyres', d.position && 'P' + d.position, d.gapP1 != null && gap(d.gapP1) + ' to P1', d.gapTeammate != null && gap(d.gapTeammate) + ' to teammate']
+    const result = d.dnf ? (d.startPos ? `P${d.startPos} → DNF` : 'DNF') : d.startPos && d.position ? `P${d.startPos} → P${d.position}` : d.position && 'P' + d.position;
+    return [d.conditions, d.tyres && d.tyres + ' tyres', result, d.gapP1 != null && gap(d.gapP1) + ' to P1', d.gapTeammate != null && gap(d.gapTeammate) + ' to teammate']
       .filter(Boolean)
       .join(' · ');
   }
@@ -831,5 +1429,5 @@
     return L.join('\n').trim();
   }
 
-  window.Summary = { build, profile, toText, fmt, avg, gap, parseGap, detailsLine, levelLabel };
+  window.Summary = { guessKind, kindAt, trackMemory, build, profile, eventBuild, eventToText, commonTrends, trends, paceLinks, pressure, outings, INTERVALS, toText, fmt, avg, gap, parseGap, detailsLine, levelLabel };
 })();

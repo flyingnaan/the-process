@@ -19,14 +19,14 @@
  */
 (function () {
   const KEY = 'theprocess.v1';
-  const SCHEMA_VERSION = 5;
+  const SCHEMA_VERSION = 6;
 
   /** How well a driver followed through on a previous action step. Worst to best. */
   const LEVELS = [
     { value: 1, label: "Not tried", hint: "Did not try it" },
     { value: 2, label: "Struggled", hint: "Tried but did not do it well" },
-    { value: 3, label: "Patchy", hint: "Did it well occasionally" },
-    { value: 4, label: "Locked in", hint: "Did it well consistently" },
+    { value: 3, label: "Developing", hint: "Did it well some of the time" },
+    { value: 4, label: "Learned", hint: "Did it well every time: it's part of the driving now" },
   ];
 
 /** 1 is bad, 5 is good. `key` lets the summary recognise each point even if it is renamed. */
@@ -92,10 +92,11 @@ const DEFAULT_POINTS = [
 
   /** Which sessions can be logged, by day type and category. */
   const SESSION_TYPES = {
-    test: { kart: ['Practice'], car: ['Practice'] },
+    test: { kart: ['Practice'], car: ['Testing', 'Practice'] },
     race: {
       kart: ['Free Practice', 'Qualifying', 'Heat', 'Pre-final', 'Final'],
-      car: ['Free Practice', 'Qualifying', 'Final'],
+      // Cars: several qualifyings and races are normal (F4: Q1, Q2, R1, R2, R3)
+      car: ['Testing', 'Practice', 'Qualifying', 'Race'],
     },
   };
 
@@ -128,6 +129,7 @@ const DEFAULT_POINTS = [
         order: i,
         createdAt: new Date().toISOString(),
       })),
+      events: [],
       days: [],
       sessions: [],
     };
@@ -224,6 +226,12 @@ if (d.version < 4) {
       [...keyed, ...rest].forEach((p, i) => (p.order = i));
       d.version = 5;
     }
+    if (d.version < 6) {
+      // Events group days (a race weekend, a 2-day test). Existing days stay standalone.
+      d.events = d.events || [];
+      d.days.forEach((day) => (day.eventId = day.eventId || null));
+      d.version = 6;
+    }
     return d;
   }
 
@@ -318,6 +326,50 @@ if (d.version < 4) {
     save();
   }
 
+  /* ---------- Events (groups of days) ---------- */
+
+  function daysForEvent(eventId) {
+    return data.days
+      .filter((d) => d.eventId === eventId)
+      .sort((a, b) => (a.date === b.date ? a.createdAt.localeCompare(b.createdAt) : a.date.localeCompare(b.date)));
+  }
+
+  /** First and last date of an event's days. */
+  function eventDates(eventId) {
+    const ds = daysForEvent(eventId);
+    return ds.length ? { start: ds[0].date, end: ds[ds.length - 1].date } : null;
+  }
+
+  /** Most recent first (by the event's last day). */
+  function events() {
+    const last = (e) => eventDates(e.id)?.end || e.createdAt.slice(0, 10);
+    return [...(data.events || [])].sort((a, b) => last(b).localeCompare(last(a)) || b.createdAt.localeCompare(a.createdAt));
+  }
+
+  function event(id) {
+    return (data.events || []).find((e) => e.id === id);
+  }
+
+  function createEvent(fields) {
+    const e = { id: uid(), name: '', ...fields, createdAt: new Date().toISOString() };
+    data.events = data.events || [];
+    data.events.push(e);
+    save();
+    return e;
+  }
+
+  function updateEvent(id, fields) {
+    Object.assign(event(id), fields);
+    save();
+  }
+
+  /** Removes the event only. Its days stay, as standalone days. */
+  function deleteEvent(id) {
+    data.events = data.events.filter((e) => e.id !== id);
+    data.days.forEach((d) => d.eventId === id && (d.eventId = null));
+    save();
+  }
+
   function deleteDay(id) {
     data.days = data.days.filter((d) => d.id !== id);
     data.sessions = data.sessions.filter((s) => s.dayId !== id);
@@ -327,6 +379,11 @@ if (d.version < 4) {
   /* ---------- Sessions ---------- */
 
   /** Within a day: by scheduled time (HH:MM) when both have one, else by when they were added. */
+  /** Heats, pre-finals, finals and races have a start and finish position. */
+  function isRace(s) {
+    return /^(heat|pre-?final|final|race|sprint|feature)/i.test(s?.sessionType || '');
+  }
+
   function sessionOrder(a, b) {
     if (a.time && b.time && a.time !== b.time) return a.time.localeCompare(b.time);
     return a.createdAt.localeCompare(b.createdAt);
@@ -350,10 +407,25 @@ if (d.version < 4) {
   }
 
   /** Display name, numbered when a type repeats in a day: "Heat 2", "Practice 3". */
+  /** Short codes for repeated car sessions: Q1, Q2, R1, R2. */
+  const SHORT = { Qualifying: 'Q', Race: 'R' };
   function sessionLabel(s) {
     const same = sessionsForDay(s.dayId).filter((x) => x.sessionType === s.sessionType);
-    if (same.length <= 1 && s.sessionType !== 'Practice') return s.sessionType;
-    return `${s.sessionType} ${same.indexOf(s) + 1}`;
+    const n = same.indexOf(s) + 1;
+    const dy = day(s.dayId);
+    if (SHORT[s.sessionType] && dy?.vehicleType === 'car') {
+      // Number qualifyings and races across the whole event (Sat R1, Sun R2 + R3)
+      const ds = dy.eventId && event(dy.eventId) ? daysForEvent(dy.eventId) : [dy];
+      const all = ds.flatMap((d) => sessionsForDay(d.id)).filter((x) => x.sessionType === s.sessionType);
+      if (all.length > 1) return SHORT[s.sessionType] + (all.indexOf(s) + 1);
+    }
+    if (same.length <= 1 && s.sessionType !== 'Practice' && s.sessionType !== 'Testing') return s.sessionType;
+    return `${s.sessionType} ${n}`;
+  }
+
+  /** Sessions where the result counts (qualifying and races), as opposed to practice and testing. */
+  function isCounted(s) {
+    return /^(qualifying|heat|pre-?final|final|race|sprint|feature)/i.test(s?.sessionType || '');
   }
 
   /** The most recent session (before `beforeId`, if given) with an action statement. */
@@ -466,6 +538,50 @@ function followUpPending(sessionId) {
     return uniq(days().map((d) => d.event));
   }
 
+  /* ---------- Pilot: guide, backup reminder, usage (kept apart from the data, so backups are unchanged) ---------- */
+
+  const USAGE_KEY = 'theprocess.usage';
+  const BACKUP_KEY = 'theprocess.lastBackup';
+  const SNOOZE_KEY = 'theprocess.backupSnooze';
+  const GUIDE_KEY = 'theprocess.guided';
+  const DAY_MS = 86400000;
+
+  function guideSeen() { return !!localStorage.getItem(GUIDE_KEY); }
+  function markGuided() { localStorage.setItem(GUIDE_KEY, '1'); }
+
+  function usage() {
+    try { return JSON.parse(localStorage.getItem(USAGE_KEY)) || {}; } catch (e) { return {}; }
+  }
+  /** Count a screen view or a section opened, for the pilot usage stats. */
+  function track(kind, name) {
+    const u = usage();
+    u.since = u.since || new Date().toISOString();
+    u[kind] = u[kind] || {};
+    u[kind][name] = (u[kind][name] || 0) + 1;
+    localStorage.setItem(USAGE_KEY, JSON.stringify(u));
+  }
+
+  /** The driver's own entries (sample events left out). */
+  function ownSessions() {
+    const sampleDays = new Set(data.days.filter((d) => d.sample).map((d) => d.id));
+    return data.sessions.filter((s) => !sampleDays.has(s.dayId));
+  }
+
+  function lastBackup() { return localStorage.getItem(BACKUP_KEY); }
+  function markBackedUp() { localStorage.setItem(BACKUP_KEY, new Date().toISOString()); localStorage.removeItem(SNOOZE_KEY); }
+  function snoozeBackup() { localStorage.setItem(SNOOZE_KEY, new Date(Date.now() + 2 * DAY_MS).toISOString()); }
+  /** A backup is due a week after the last one (or a week after the first entry, if never backed up). */
+  function backupDue() {
+    const own = ownSessions().filter((s) => s.reflection || s.analysis || s.coach);
+    if (!own.length) return null;
+    const snooze = localStorage.getItem(SNOOZE_KEY);
+    if (snooze && Date.parse(snooze) > Date.now()) return null;
+    const last = lastBackup();
+    const ref = last ? Date.parse(last) : Math.min(...own.map((s) => Date.parse(s.createdAt || s.reflection?.completedAt || Date.now())));
+    const days = Math.floor((Date.now() - ref) / DAY_MS);
+    return days >= 7 ? { days, never: !last } : null;
+  }
+
   /* ---------- Backup ---------- */
 
   function exportJSON() {
@@ -492,9 +608,11 @@ function followUpPending(sessionId) {
     profile, saveProfile,
     points, point, savePoint, movePoint,
     days, day, todaysDay, createDay, updateDay, deleteDay,
-    sessionsForDay, allSessions, session, sessionLabel, lastActionPlan, followUpFor, followUpPending, LEVELS,
+    events, event, createEvent, updateEvent, deleteEvent, daysForEvent, eventDates,
+    sessionsForDay, allSessions, session, sessionLabel, isRace, isCounted, lastActionPlan, followUpFor, followUpPending, LEVELS,
     createSession, saveReflection, saveAnalysis, saveDetails, saveCoach, updateSession, deleteSession,
     knownTracks, knownModels, knownEvents,
     exportJSON, importJSON, resetAll,
+    guideSeen, markGuided, usage, track, ownSessions, lastBackup, markBackedUp, snoozeBackup, backupDue,
   };
 })();
