@@ -142,7 +142,7 @@ body:not(.focus) .sticky-cta { bottom: calc(60px + env(safe-area-inset-bottom));
 
 /* ---------- Forms ---------- */
 label.field { display: block; margin-bottom: 16px; }
-label.field > span { display: block; font-size: 13px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+label.field > span, div.field > span { display: block; font-size: 13px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
 input[type="text"], input[type="date"], input[type="time"], textarea, select {
   width: 100%;
   min-height: var(--tap);

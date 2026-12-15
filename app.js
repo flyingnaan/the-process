@@ -251,7 +251,7 @@
                <li><b>No account, nothing uploaded.</b> Only you can see your entries.</li>
                <li><b>Back it up every week.</b> The app reminds you. Clearing your browser deletes it.</li>
                <li><b>Always open it from the same place</b> (the home-screen icon or the browser, not both: they keep separate data).</li>
-               <li><b>Send summaries to your coach</b> with one tap from any session, day or event.</li>
+               <li><b>Share summaries</b> with your coach or family with one tap from any session, day or event.</li>
              </ul>`,
     },
   ];
@@ -323,6 +323,10 @@
     toast('Backup downloaded');
   }
 
+  /** What the share buttons say: to the coach, or just Share when journaling alone. */
+  function sendLabel(what) {
+    return Store.solo() ? `Share ${what}` : `Send ${what} to coach`;
+  }
   /** Send text to the coach: the phone's share sheet (WhatsApp, Messages, email…), or copy where there is none. */
   function shareText(text, title) {
     if (navigator.share) {
@@ -377,7 +381,7 @@
         ['Sessions', n],
         ['Reflections done', n ? `${pct('reflection')}%` : '–'],
         ['Analyses done', n ? `${pct('analysis')}%` : '–'],
-        ['Coach entries', n ? `${pct('coach')}%` : '–'],
+        ...(Store.solo() ? [] : [['Coach entries', n ? `${pct('coach')}%` : '–']]),
         ['Typical reflection time', median != null ? `${Math.floor(median / 60)}:${String(median % 60).padStart(2, '0')}` : '–'],
         ['Weeks used', spanWeeks ? `${activeWeeks} of ${spanWeeks}` : '–'],
         ['Last day logged', lastDays == null ? '–' : lastDays === 0 ? 'Today' : `${lastDays} days ago`],
@@ -405,13 +409,18 @@
         <div style="margin-top:16px">
           ${field('Your name', 'name', p.name, 'e.g. Alex Rivera')}
         </div>
+        ${firstTime ? `<div class="field" style="margin-top:18px"><span>Do you work with a coach?</span>
+          ${segmented('mode', [{ value: 'coach', label: 'Yes, with a coach' }, { value: 'solo', label: 'No, on my own' }], 'coach')}
+          <p class="small muted" style="margin-top:8px">On your own, the app leaves out the coach's entries. You can change this any time in Settings.</p></div>` : ''}
         <div class="sticky-cta"><button class="btn primary" id="save">${firstTime ? 'Continue' : 'Save'}</button></div>
       `,
       bind(root) {
+        let mode = 'coach';
+        if (firstTime) bindSegmented(root, 'mode', (v) => (mode = v));
         root.querySelector('#save').addEventListener('click', () => {
           const name = val(root, 'name');
           if (!name) return alert('Add your name.');
-          Store.saveProfile({ name });
+          Store.saveProfile(firstTime ? { name, mode } : { name });
           toast('Saved');
           go('#/');
         });
@@ -784,10 +793,10 @@
           ? `${next ? `<div style="margin:16px 0"><a class="btn primary" href="#/session/${next.id}/reflection">Reflect on ${esc(sessionName(next))}</a></div>` : ''}
              <div class="row" style="margin-top:24px"><h2 style="margin:0">Sessions</h2><a class="small" href="#/day/${d.id}/schedule">Edit schedule</a></div>
              <div style="margin-top:10px">${sessions.map((s) => goingOutCard(s, { inline: true, open: s === next }) + sessionCard(s)).join('')}</div>
-             <h2>Coach's day summary</h2>
+             ${Store.solo() && !d.coachSummary?.text ? '' : `<h2>Coach's day summary</h2>
              ${d.coachSummary?.text
                ? `<a class="card card-link coach" href="#/day/${d.id}/coach"><div class="row"><div class="kicker">The coach's verdict</div><span class="small">Edit</span></div><p style="margin:6px 0 0;white-space:pre-wrap">${esc(d.coachSummary.text)}</p></a>`
-               : `<a class="btn" href="#/day/${d.id}/coach">Add coach's day summary</a>`}
+               : `<a class="btn" href="#/day/${d.id}/coach">Add coach's day summary</a>`}`}
              <a class="btn ghost" href="#/day/${d.id}/summary">End-of-day summary</a>`
           : `<div class="empty">No sessions scheduled yet.</div>
              <a class="btn primary" href="#/day/${d.id}/schedule">Add sessions</a>`}
@@ -814,7 +823,7 @@
   }
 
   function statusPills(s) {
-    return `<div class="pills">${statusPill(!!s.details, 'Details')}${statusPill(!!s.reflection, 'Reflection')}${statusPill(!!s.analysis, 'Analysis')}${statusPill(!!s.coach, 'Coach')}</div>`;
+    return `<div class="pills">${statusPill(!!s.details, 'Details')}${statusPill(!!s.reflection, 'Reflection')}${statusPill(!!s.analysis, 'Analysis')}${Store.solo() ? '' : statusPill(!!s.coach, 'Coach')}</div>`;
   }
 
   /** Conditions · tyres · position · gaps as small chips. */
@@ -1342,7 +1351,7 @@
            ${qa('Setup changes', c.setup)}
            ${(c.feedback || []).some(Boolean) ? `<div class="qa"><div class="q">Feedback for next session</div>${kindList(c.feedback.filter(Boolean), c.feedbackKinds)}</div>` : ''}
          </div>`
-      : `<a class="btn" href="#/session/${s.id}/coach">Add coach analysis</a>`;
+      : Store.solo() ? '' : `<a class="btn" href="#/session/${s.id}/coach">Add coach analysis</a>`;
 
     return {
       html: `
@@ -1356,9 +1365,8 @@
         ${reflectionBlock}
         <h2>Analysis</h2>
         ${analysisBlock}
-        <h2>Coach</h2>
-        ${coachBlock}
-        ${r || a ? '<button class="btn ghost" id="send" style="margin-top:18px">Send session to coach</button>' : ''}
+        ${coachBlock ? `<h2>Coach</h2>${coachBlock}` : ''}
+        ${r || a ? `<button class="btn ghost" id="send" style="margin-top:18px">${sendLabel('session')}</button>` : ''}
         <div class="divider"></div>
         <button class="btn danger" id="del">Delete session</button>
       `,
@@ -1560,8 +1568,7 @@
             </tr>`).join('')}</tbody>
           </table>
         </div>` : ''}
-        <h2>The coach's verdict</h2>
-        ${d.coachSummary?.text ? `<div class="card coach"><p style="margin:0;white-space:pre-wrap">${esc(d.coachSummary.text)}</p></div>` : `<a class="btn ghost" href="#/day/${d.id}/coach">+ Add the coach's day summary</a>`}
+        ${d.coachSummary?.text ? `<h2>The coach's verdict</h2><div class="card coach"><p style="margin:0;white-space:pre-wrap">${esc(d.coachSummary.text)}</p></div>` : Store.solo() ? '' : `<h2>The coach's verdict</h2><a class="btn ghost" href="#/day/${d.id}/coach">+ Add the coach's day summary</a>`}
 
         ${sum.takeaways.positives.length || sum.takeaways.learning.length ? `
         <h2>Positives</h2>
@@ -1605,7 +1612,7 @@
         <p class="small muted" style="margin-top:-4px">The detail behind everything above, session by session.</p>
         <div class="small muted" style="margin:-4px 0 10px">${sum.labels.map((l, i) => `${l} = ${esc(Store.sessionLabel(sum.sessions[i]))}`).join(' · ')}</div>
         ${guideHTML}
-        <div class="sticky-cta"><button class="btn primary" id="copy">Send summary to coach</button></div>
+        <div class="sticky-cta"><button class="btn primary" id="copy">${sendLabel('summary')}</button></div>
       `,
       bind(root) {
         root.querySelector('#copy').addEventListener('click', () => shareText(Summary.toText(sum), 'Day summary'));
@@ -1704,7 +1711,7 @@
           <div class="small" style="margin-top:6px">Day summary ›</div>
         </a>`).join('')}
 
-        <div class="sticky-cta"><button class="btn primary" id="copy">Send event summary to coach</button></div>
+        <div class="sticky-cta"><button class="btn primary" id="copy">${sendLabel('event summary')}</button></div>
       `,
       bind(root) {
         root.querySelector('#copy').addEventListener('click', () => shareText(Summary.eventToText(es), 'Event summary'));
@@ -1830,6 +1837,9 @@
     return {
       html: `
         <h1>Settings</h1>
+        <h2>How you use it</h2>
+        ${segmented('mode', [{ value: 'coach', label: 'With a coach' }, { value: 'solo', label: 'On my own' }], Store.solo() ? 'solo' : 'coach')}
+        <p class="small muted" style="margin-top:8px">${Store.solo() ? 'Journaling on your own: no coach entries. The summaries compare how it felt (Reflection) with what you found (Analysis).' : 'With a coach: each session also has a Coach entry, and the summaries compare your view with theirs.'} Nothing is deleted when you switch.</p>
         <h2>Process points</h2>
         <p class="small muted">What you rate in each Reflection. Each needs a clear 1, 3 and 5.</p>
         ${pts.map((p, i) => `
@@ -1854,10 +1864,10 @@
         <input type="file" id="file" accept="application/json,.json" hidden>
 
         <h2>Your usage</h2>
-        <p class="small muted">How the app is being used, from your own entries (sample events left out). Send it to your coach so they can see what's working.</p>
+        <p class="small muted">How the app is being used, from your own entries (sample events left out). ${Store.solo() ? '' : "Send it to your coach so they can see what's working."}</p>
         <div class="card"><table class="grid stats">${pilotStats().rows.map(([k, v]) => `<tr><td>${k}</td><td class="mono">${v}</td></tr>`).join('')}</table>
           ${pilotStats().sections.length ? `<div class="small muted" style="margin-top:10px">Most-opened summary sections: ${esc(pilotStats().sections.join(', '))}</div>` : ''}</div>
-        <button class="btn ghost" id="stats">Send usage to coach</button>
+        <button class="btn ghost" id="stats">${sendLabel('usage')}</button>
 
         <h2>Help</h2>
         <a class="btn ghost" href="#/guide">How The Process works</a>
@@ -1872,6 +1882,7 @@
         <button class="btn danger" id="reset">Erase all data</button>
       `,
       bind(root) {
+        bindSegmented(root, 'mode', (v) => { Store.saveProfile({ mode: v }); toast(v === 'solo' ? 'On your own' : 'With a coach'); render(); });
         root.querySelectorAll('[data-move]').forEach((b) =>
           b.addEventListener('click', () => {
             Store.movePoint(b.dataset.move, Number(b.dataset.dir));

@@ -468,7 +468,7 @@
       else if (open.length + developing.length) bits.push(`${open.length + developing.length} still in progress`);
       P.push(`Of the action steps followed up, ${bits.join(' and ')}.`);
     }
-    if (!reflected.length && !coached.length) P.push('No reflections or coach notes yet, so there is little to read into.');
+    if (!reflected.length && !coached.length) P.push(Store.solo() ? 'No reflections or analyses yet, so there is little to read into.' : 'No reflections or coach notes yet, so there is little to read into.');
     const mix = kindMix(sessions);
     const paragraph = P.join(' ');
 

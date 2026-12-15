@@ -262,6 +262,11 @@ if (d.version < 4) {
     return data.profile;
   }
 
+  /** Driver alone (journaling on their own) or with a coach. Old data has no mode: with a coach. */
+  function solo() {
+    return data.profile.mode === 'solo';
+  }
+
   function saveProfile(fields) {
     Object.assign(data.profile, fields);
     save();
@@ -653,7 +658,7 @@ function followUpPending(sessionId) {
     dayTitle,
     sessionTypesFor, CONDITIONS, TYRES,
     todayISO,
-    profile, saveProfile,
+    profile, saveProfile, solo,
     points, point, savePoint, movePoint,
     days, day, todaysDay, createDay, updateDay, deleteDay,
     events, event, createEvent, updateEvent, deleteEvent, daysForEvent, eventDates,
