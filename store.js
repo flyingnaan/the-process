@@ -25,7 +25,7 @@
   const LEVELS = [
     { value: 1, label: "Not tried", hint: "Did not try it" },
     { value: 2, label: "Struggled", hint: "Tried but did not do it well" },
-    { value: 3, label: "Developing", hint: "Did it well some of the time" },
+    { value: 3, label: "Developed", hint: "Did it well some of the time" },
     { value: 4, label: "Learned", hint: "Did it well every time: it's part of the driving now" },
   ];
 

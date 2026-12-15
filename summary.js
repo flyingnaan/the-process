@@ -407,12 +407,12 @@
       })
     );
     // A step "didn't improve" if it was rated 2+ times and went backwards, or stayed at Not tried / Struggled.
-    // Staying at Developing means it's working, just not learned yet, so it isn't flagged.
+    // Staying at Developed means it's working, just not learned yet, so it isn't flagged.
     const stuck = stepList.filter((st) => {
       const h = st.history.map((x) => x.level);
       return st.last < 4 && h.length >= 2 && (h[h.length - 1] < h[0] || (h[h.length - 1] === h[0] && st.last <= 2));
     });
-    // Same step, set again and again, never past Developing: a holding pattern
+    // Same step, set again and again, never past Developed: a holding pattern
     const plateauSteps = stepList.filter((st) => st.history.length >= 3 && st.history.every((x) => x.level === 3));
     const improving = stepList.filter((st) => {
       const h = st.history.map((x) => x.level);
@@ -528,7 +528,7 @@
       pos.push({ s: 5, t: `**Turned feedback into action:** ${q(st.text)} ${h.length > 1 ? `went ${h.join(' → ')}` : 'was learned'}.` });
     });
     improving.forEach((st) => pos.push({ s: 3.5, t: `**Moving the right way:** ${q(st.text)} went ${st.history.map((x) => levelLabel(x.level)).join(' → ')}. Not there yet, but building.` }));
-    plateauSteps.forEach((st) => neg.push({ s: 6.5, t: `**Same plan, no movement:** ${q(st.text)} was rated ${st.history.length} times and stayed at Developing every time. Repeating a step that isn't moving is laps, not practice: change the approach or make it smaller.` }));
+    plateauSteps.forEach((st) => neg.push({ s: 6.5, t: `**Same plan, no movement:** ${q(st.text)} was rated ${st.history.length} times and stayed at Developed every time. Repeating a step that isn't moving is laps, not practice: change the approach or make it smaller.` }));
     stuck.forEach((st) => neg.push({ s: 6, t: `**${q(st.text)} didn't improve** (${st.history.map((x) => levelLabel(x.level)).join(' → ')}). It was meant to get better and didn't, so either the step needs changing or it needs more focus.` }));
     open.filter((st) => !stuck.includes(st)).forEach((st) => neg.push({ s: 4.5, t: `**${q(st.text)} hasn't landed** (${levelLabel(st.last).toLowerCase()}). ${st.last === 1 ? 'It was never tried, so it may not have been the right step or was one too many.' : 'Tried but not executed: it may need breaking into a smaller step.'}` }));
     if (repeatedCoach) neg.push({ s: 5 + repeatedCoach.idx.length, t: `**The coach flagged ${repeatedCoach.name} in ${repeatedCoach.idx.length} sessions** (${list(repeatedCoach.idx.map((i) => label(sessions[i])))}). A repeated note means it isn't sticking yet.` });
@@ -785,7 +785,7 @@
     });
 
     if (flatDay || plateauSteps.length >= 2) {
-      insights.push({ type: 'watch', key: 'plateau', weight: 6, title: 'Holding pattern', body: `${flatDay ? 'Same ratings and the same pace all day. ' : ''}${plateauSteps.length ? `${plateauSteps.length === 1 ? q(plateauSteps[0].text) + ' was' : plateauSteps.length + ' action steps were'} set again and again and stayed at Developing. ` : ''}Nothing went wrong, but nothing moved. A plateau like this usually means the plan has gone stale, not the driver.`, evidence: plateauSteps.slice(0, 2).map((st) => ({ text: st.text, at: `Developing × ${st.history.length}` })), cue: 'Change one thing on purpose: a new reference point, a different line or a smaller step, and judge it after one run.' });
+      insights.push({ type: 'watch', key: 'plateau', weight: 6, title: 'Holding pattern', body: `${flatDay ? 'Same ratings and the same pace all day. ' : ''}${plateauSteps.length ? `${plateauSteps.length === 1 ? q(plateauSteps[0].text) + ' was' : plateauSteps.length + ' action steps were'} set again and again and stayed at Developed. ` : ''}Nothing went wrong, but nothing moved. A plateau like this usually means the plan has gone stale, not the driver.`, evidence: plateauSteps.slice(0, 2).map((st) => ({ text: st.text, at: `Developed × ${st.history.length}` })), cue: 'Change one thing on purpose: a new reference point, a different line or a smaller step, and judge it after one run.' });
     }
     insights.sort((a, b) => (a.type === b.type ? b.weight - a.weight : a.type === 'watch' ? -1 : b.type === 'watch' ? 1 : a.type === 'note' ? -1 : 1));
     // Keep it actionable: at most 3 Watch cards (the rest become Notes), 3 Notes and 2 Strengths.
