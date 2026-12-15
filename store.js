@@ -423,6 +423,53 @@ if (d.version < 4) {
     return `${s.sessionType} ${n}`;
   }
 
+  /**
+   * The day's title, built automatically (drivers no longer type one).
+   * Day in an event:   "Saturday · Qualifying & heats", "Sunday · Races 2 & 3", "Monday · Testing"
+   * Standalone day:    "Champions of the Future at Lonato", "Kart test day at Lonato", "Car race day"
+   */
+  function dayTitle(d) {
+    if (!d) return '';
+    const test = d.dayType !== 'race';
+    const cat = d.vehicleType === 'car' ? 'Car' : d.vehicleType === 'kart' ? 'Kart' : '';
+    const at = d.track ? ` at ${d.track}` : '';
+    if (d.eventId && event(d.eventId)) {
+      const wd = d.date ? new Date(d.date + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'long' }) : 'Day';
+      return `${wd} · ${dayContent(d)}`;
+    }
+    if (!test && d.event) return `${d.event}${at}`;
+    return `${cat ? cat + ' ' : ''}${test ? 'test day' : 'race day'}${at}`.replace(/^./, (c) => c.toUpperCase());
+  }
+
+  /** What the day was, from its sessions: "Practice", "Qualifying & heats", "Pre-final & final", "Races 2 & 3". */
+  function dayContent(d) {
+    const ss = sessionsForDay(d.id);
+    if (d.dayType !== 'race' || !ss.length) return d.dayType === 'race' ? 'Race day' : 'Testing';
+    const parts = [];
+    const add = (p) => { if (!parts.includes(p)) parts.push(p); };
+    const races = ss.filter((s) => s.sessionType === 'Race');
+    const heats = ss.filter((s) => s.sessionType === 'Heat').length;
+    ss.forEach((s) => {
+      const t = s.sessionType;
+      if (/practice|testing/i.test(t)) add('practice');
+      else if (t === 'Qualifying') add('qualifying');
+      else if (t === 'Heat') add(heats > 1 ? 'heats' : 'heat');
+      else if (t === 'Pre-final') add('pre-final');
+      else if (t === 'Final') add('final');
+      else if (t === 'Race') {
+        const nums = races.map((r) => (sessionLabel(r).match(/\d+$/) || [])[0]).filter(Boolean);
+        add(nums.length ? `race${nums.length > 1 ? 's' : ''} ${listJoin(nums)}` : races.length > 1 ? 'races' : 'race');
+      } else add(t.toLowerCase());
+    });
+    // Practice only counts as the headline when nothing else happened
+    const main = parts.length > 1 ? parts.filter((p) => p !== 'practice') : parts;
+    return listJoin(main).replace(/^./, (c) => c.toUpperCase());
+  }
+
+  function listJoin(a) {
+    return a.length <= 1 ? (a[0] || '') : `${a.slice(0, -1).join(', ')} & ${a[a.length - 1]}`;
+  }
+
   /** Sessions where the result counts (qualifying and races), as opposed to practice and testing. */
   function isCounted(s) {
     return /^(qualifying|heat|pre-?final|final|race|sprint|feature)/i.test(s?.sessionType || '');
@@ -603,6 +650,7 @@ function followUpPending(sessionId) {
   }
 
   window.Store = {
+    dayTitle,
     sessionTypesFor, CONDITIONS, TYRES,
     todayISO,
     profile, saveProfile,

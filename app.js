@@ -20,7 +20,7 @@
   }
 
   function dayTitle(d) {
-    return d.title ? esc(d.title) : prettyDate(d.date);
+    return esc(Store.dayTitle(d));
   }
 
   function dayMeta(d) {
@@ -334,7 +334,7 @@
   function sessionToText(s) {
     const d = Store.day(s.dayId);
     const r = s.reflection, an = s.analysis, c = s.coach;
-    const L = [`${Store.sessionLabel(s)} · ${d.title || (d.dayType === 'race' ? 'Race day' : 'Test day')}${d.track ? ' · ' + d.track : ''} (${shortDate(d.date)})`];
+    const L = [`${Store.sessionLabel(s)} · ${Store.dayTitle(d)} (${shortDate(d.date)})`];
     if (s.details) L.push(Summary.detailsLine(s.details));
     const lines = (arr) => arr.filter(Boolean).map((x, i) => `  ${i + 1}. ${x}`).join('\n');
     if (r) {
@@ -430,7 +430,7 @@
     return `<a class="card card-link day-card cat-${k.cat} ${k.race ? 'is-race' : 'is-test'} ${highlight ? 'accent' : ''}" href="#/day/${d.id}">
       ${ev && highlight ? `<div class="kicker" style="margin-bottom:6px">${esc(ev.name)}</div>` : ''}
       ${kindTags(k, false)}
-      <div class="row" style="align-items:flex-start"><h3>${d.title ? esc(d.title) : d.dayType === 'race' ? 'Race day' : 'Test day'}</h3><span class="datechip">${d.date === Store.todayISO() ? 'Today' : shortDate(d.date)}</span></div>
+      <div class="row" style="align-items:flex-start"><h3>${esc(Store.dayTitle(d))}</h3><span class="datechip">${d.date === Store.todayISO() ? 'Today' : shortDate(d.date)}</span></div>
       <div class="small muted" style="margin-top:4px">${dayMeta(d)}</div>
       <div class="small" style="margin-top:6px">${sessions.length
         ? `${sessions.length} session${sessions.length === 1 ? '' : 's'} · ${reflected} reflected · ${analysed} analysed`
@@ -466,7 +466,7 @@
       </a>
       ${ds.length ? `<div class="event-days">${ds.map((d, i) => {
         const n = Store.sessionsForDay(d.id).length;
-        return `<a class="event-day" href="#/day/${d.id}"><span class="mono muted">D${i + 1}</span><span class="ed-title">${d.title ? esc(d.title) : d.dayType === 'race' ? 'Race day' : 'Test day'}</span><span class="small muted">${shortDate(d.date)} · ${n} session${n === 1 ? '' : 's'}</span><span class="chev">›</span></a>`;
+        return `<a class="event-day" href="#/day/${d.id}"><span class="mono muted">D${i + 1}</span><span class="ed-title">${esc(Store.dayTitle(d))}</span><span class="small muted">${shortDate(d.date)} · ${n} session${n === 1 ? '' : 's'}</span><span class="chev">›</span></a>`;
       }).join('')}</div>` : ''}
     </div>`;
   }
@@ -538,7 +538,7 @@
       if (tm && tm.before.length && !compact) blocks.push(`<div class="go-sec"><div class="go-h">Last time at ${esc(tm.track)}</div>${tm.before.slice(0, 3).map((x) => `<p class="small"><span class="go-minus">−</span>${esc(x.key.charAt(0).toUpperCase() + x.key.slice(1))}</p>`).join('')}</div>`);
     }
     if (!blocks.length) return '';
-    const from = prev ? (prevDay ? `from ${esc(prevDay.title || shortDate(prevDay.date))} · ${esc(Store.sessionLabel(prev))}` : `from ${esc(Store.sessionLabel(prev))}`) : '';
+    const from = prev ? (prevDay ? `from ${esc(Store.dayTitle(prevDay).split(' · ')[0])} · ${esc(Store.sessionLabel(prev))}` : `from ${esc(Store.sessionLabel(prev))}`) : '';
     const head = `<div class="kicker">Before ${esc(Store.sessionLabel(next))}</div><span class="small muted">${from}</span>`;
     if (inline) return `<details class="card going-out inline" ${open ? 'open' : ''}><summary class="row">${head}</summary>${blocks.join('')}</details>`;
     return `<div class="card going-out">
@@ -589,7 +589,6 @@
           <div class="field" style="margin-bottom:16px"><span class="stat-label" style="display:block;margin-bottom:6px">Type of day</span>
             ${segmented('daytype', [{ value: 'test', label: 'Testing' }, { value: 'race', label: 'Race day' }], state.dayType)}
           </div>
-          ${field('Title', 'title', src.title, 'e.g. Round 3 — pre-season test')}
           <label class="field"><span>Date</span><input type="date" id="date" value="${src.date}"></label>
           ${field('Car / kart', 'model', src.vehicleModel, 'e.g. OK Senior, Formula 4, GT4', 'models', Store.knownModels())}
           ${field('Track', 'track', src.track, 'e.g. PFi', 'tracks', Store.knownTracks())}
@@ -639,7 +638,6 @@
         btn.addEventListener('click', () => {
           const fields = {
             date: root.querySelector('#date').value || Store.todayISO(),
-            title: val(root, 'title'),
             vehicleType: state.vehicleType,
             vehicleModel: val(root, 'model'),
             track: val(root, 'track'),
@@ -780,7 +778,7 @@
       html: `
         ${d.eventId && Store.event(d.eventId) ? `<a class="back" href="#/event/${d.eventId}">‹ ${esc(Store.event(d.eventId).name || 'Event')}</a>` : '<a class="back" href="#/">‹ Home</a>'}
         <div class="row"><div class="kicker">${prettyDate(d.date)}</div>${dayTypeBadge(d)}</div>
-        <h1>${d.title ? esc(d.title) : prettyDate(d.date)}</h1>
+        <h1>${esc(Store.dayTitle(d))}</h1>
         <div class="muted">${dayMeta(d)}</div>
         ${sessions.length
           ? `${next ? `<div style="margin:16px 0"><a class="btn primary" href="#/session/${next.id}/reflection">Reflect on ${esc(sessionName(next))}</a></div>` : ''}
@@ -1392,7 +1390,7 @@
     if (!w.perDay.some((d) => d.steps)) return '';
     const cols = es.days.length;
     const rows = w.perDay.map((d, i) => `<div class="wday">
-        <div class="row"><span class="wlabel"><span class="mono">${es.dayLabels[i]}</span> ${esc(es.days[i].title || '')}</span><span class="mono small ${d.learned != null ? '' : 'muted'}">${d.rated ? d.learned + '% learned' : '–'}</span></div>
+        <div class="row"><span class="wlabel"><span class="mono">${es.dayLabels[i]}</span> ${esc(Store.dayTitle(es.days[i]))}</span><span class="mono small ${d.learned != null ? '' : 'muted'}">${d.rated ? d.learned + '% learned' : '–'}</span></div>
         ${d.rated ? levelBar(d.counts, true) : `<div class="small muted">${d.steps ? `${d.steps} step${d.steps === 1 ? '' : 's'} set, none followed up` : 'No action plan this day'}</div>`}
       </div>`).join('');
     const legend = `<div class="legend" style="flex-wrap:wrap;gap:6px 14px;margin-top:4px">${Store.LEVELS.map((L) => `<span><i class="lvl-dot lvl-${L.value}"></i>${esc(L.label)}</span>`).join('')}</div>`;
@@ -1546,7 +1544,7 @@
       html: `
         <a class="back" href="#/day/${d.id}">‹ ${dayTitle(d)}</a>
         <div class="kicker">End of day · ${d.dayType === 'race' ? 'Race day' : 'Test day'}</div>
-        <h1>${d.title ? esc(d.title) : prettyDate(d.date)}</h1>
+        <h1>${esc(Store.dayTitle(d))}</h1>
         <div class="muted">${dayMeta(d)}</div>
 
         <h2>The day</h2>

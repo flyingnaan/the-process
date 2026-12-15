@@ -267,7 +267,7 @@
     return {
       track: day.track,
       when: lastVisit[lastVisit.length - 1].date,
-      name: ev?.name || lastVisit[0].title || '',
+      name: ev?.name || Store.dayTitle(lastVisit[0]),
       before: sorted(before).map(([k, n, sk]) => ({ key: nameOf(k, sk), n })),
       repeated: sorted(before).filter(([k]) => now.has(k)).map(([k, n, sk]) => ({ key: nameOf(k, new Set([...sk].filter((x) => now.get(k).skills.has(x))).size ? new Set([...sk].filter((x) => now.get(k).skills.has(x))) : sk), before: n, now: now.get(k).n })),
       cleared: sorted(before).filter(([k]) => !now.has(k)).map(([k, n, sk]) => ({ key: nameOf(k, sk), n })),
@@ -1235,7 +1235,7 @@
     });
     Store.days()
       .filter((d) => !d.eventId || !Store.event(d.eventId))
-      .forEach((d) => out.push({ id: d.id, kind: 'day', name: d.title || '', days: [d], start: d.date, end: d.date }));
+      .forEach((d) => out.push({ id: d.id, kind: 'day', name: Store.dayTitle(d), days: [d], start: d.date, end: d.date }));
     out.forEach((o) => (o.sessions = o.days.flatMap((d) => Store.sessionsForDay(d.id)).filter((s) => s.reflection)));
     return out.filter((o) => o.sessions.length).sort((a, b) => a.end.localeCompare(b.end));
   }
@@ -1252,7 +1252,7 @@
   function windowFor(interval) {
     if (interval === 'day') {
       const days = Store.days().filter((d) => Store.sessionsForDay(d.id).some((s) => s.reflection)).reverse();
-      const unit = (d) => ({ id: d.id, name: d.title || '', start: d.date, end: d.date, days: [d], sessions: Store.sessionsForDay(d.id).filter((s) => s.reflection) });
+      const unit = (d) => ({ id: d.id, name: Store.dayTitle(d), start: d.date, end: d.date, days: [d], sessions: Store.sessionsForDay(d.id).filter((s) => s.reflection) });
       return { cur: days.slice(-1).map(unit), prev: days.slice(-2, -1).map(unit) };
     }
     const all = outings();
@@ -1388,7 +1388,7 @@
     const L = [];
     const push = (...x) => L.push(...x);
     const plain = (t) => t.replace(/\*\*/g, '');
-    push(`THE PROCESS — ${d.title || d.date}`, '', sum.paragraph, '');
+    push(`THE PROCESS — ${Store.dayTitle(d)}`, '', sum.paragraph, '');
     if (sum.runPlan) push(`Run plan: ${sum.runPlan}`, '');
     if (d.coachSummary?.text) push("COACH'S VERDICT", d.coachSummary.text, '');
     if (sum.takeaways.positives.length) push('POSITIVES', ...sum.takeaways.positives.map((t) => '+ ' + plain(t)), '');
